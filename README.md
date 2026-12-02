@@ -1,6 +1,6 @@
 # Man Bun Rip
 
-A macOS desktop app for bass practice: search YouTube and download tracks as MP3, WAV, M4A or video, optionally slowed down without changing the pitch. Everything happens in the app window. You never need the Terminal once the app is built.
+A macOS desktop app for bass practice: search YouTube and download tracks as MP3, WAV, M4A or video, optionally slowed down without changing the pitch. **Stem Studio** then splits any song into bass, drums, vocals and everything else, so you can mute the bass and play along, loop a section, change the key and export your own practice track. Everything happens in the app window. You never need the Terminal once the app is built.
 
 ![Man Bun Rip](static/img/bassist.jpg)
 
@@ -15,6 +15,34 @@ A macOS desktop app for bass practice: search YouTube and download tracks as MP3
 | **Choose where to save** | Defaults to your **Desktop**. **Change…** in the sidebar opens a folder picker; the choice is remembered. Files are named like `VULFPECK - Dean Town (80% speed).mp3`, with a **Show in Finder** button when done. |
 | **Light & dark mode** | Light by default; the moon/sun button in the top-right switches theme (remembered). |
 | **Update yt-dlp** | Header button. YouTube changes often; if downloads start failing, click this and restart the app. |
+| **Stem Studio** | Second tab. Splits a song into **bass / drums / vocals / everything else** with [htdemucs](https://github.com/facebookresearch/demucs) running on Apple's GPU via [demucs-mlx](https://pypi.org/project/demucs-mlx/). See below. |
+
+## Stem Studio
+
+Open the **Stem Studio** tab, then drop a song on the window, click **Open audio file…**, or click **Split into stems** on any finished download.
+
+- **Splitting** runs in a separate background process, in 30-second blocks, so it shows real progress, keeps memory flat on 8 GB Macs and can be cancelled. The first split downloads the model once (about 160 MB) to `~/Library/Application Support/Man Bun Rip/models`. Split songs are kept in `…/Man Bun Rip/Stem Studio` and reopen instantly; delete them from the song list.
+- **Key and tempo** are estimated (key from the bass and harmony, tempo from the drums). Click **Correct** to confirm, or **Change** to pick another key or set the tempo by typing or tapping. Once the tempo is confirmed, the ruler shows bars and loops snap to beats (hold Option to place them freely).
+- **Mixing:** a **Master** fader (top-left of the tracks; the click keeps its own volume) with a reset-all-faders button, plus **M**ute / **S**olo and a volume slider for each track, plus quick mixes: *Full mix*, *No bass*, *Bass only*, *Bass + drums*, *Drums only*.
+- **Playhead and loop:** click the tracks to jump there; drag across them to make an A–B loop, then drag its edges to adjust. **A** / **B** set the loop at the playhead.
+- **Key and speed:** shift the key ±12 semitones and slow down to 50%, live while it plays ([Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) in an AudioWorklet).
+- **Time signature:** 2/4, 3/4, 4/4, 5/4, 7/4, 6/8 or 12/8 per song (click the chip next to the tempo). It sets the bars, accents, beat dots, loop lengths and the exported click; 6/8 and 12/8 count the dotted quarter, clicking in threes. Tapped and detected tempos are rounded to the nearest half BPM.
+- **Metronome:** the metronome button at the top right turns it on; it follows the song's beat (and your speed and loop). The menu next to it picks the sound (*Woodblock*, *Beep*, *Cowbell*), the subdivision (beats, 8ths, triplets, 16ths), the accent (none, beat 1, beats 1 & 3, or the 2 & 4 backbeat), and the click volume. Setting the tempo lines the click up with the drums automatically; **Sync to the music** does it again (and fine-tunes an estimated tempo so the click doesn't drift), and **Earlier / Later** nudge it 5 ms at a time (Shift: 1 ms). If the accent lands on the wrong beat, *One beat ← / →* moves beat 1 (this also renumbers the bars). **Set by ear** detaches the click from the song: play it and press **T** on every beat 1 (about 10 times; taps are averaged and stray ones ignored, and the speaker button mutes the click while you tap), adjust BPM and the 1 ms nudge while watching the flashing beat dots, then **Use this click** to make it the song's tempo, beat grid and bar 1.
+- **Export:** *What you hear* as one file, or *Separate files* per track; with or without the key/speed change; optionally **with the click** (your metronome settings, on the synced beat, unaffected by the key change; a separate `click` file in stems mode); whole song or just the loop; MP3 320k or WAV. Uses ffmpeg (Rubber Band when available) and saves to the same folder as downloads.
+
+| Key | Action |
+|---|---|
+| Space | play / pause |
+| ← / → | back / forward 5 s (Shift: one bar) |
+| Home | go to the start (or the loop start) |
+| 1–4 | solo bass / drums / vocals / other (Option: solo only that one) |
+| Shift+1–4 | mute bass / drums / vocals / other |
+| L | loop on / off |
+| C | metronome on / off |
+| T | set the click by ear: tap on every beat 1 |
+| [ / ] | set loop start / end at the playhead |
+
+Stem Studio needs an Apple Silicon Mac (M1 or later) for the MLX engine. For development on Windows or Linux, install the PyTorch engine instead: `pip install -r requirements-torch.txt`.
 
 ## Project layout
 
@@ -24,10 +52,16 @@ backend/
   downloader.py         yt-dlp search / downloads / ffmpeg atempo / updater
   server.py             FastAPI routes (JSON + SSE) and static file serving
   paths.py              resource, bin/ and save-folder locations + settings (source + .app aware)
-static/                 index.html, styles.css, app.js, img/ (bassist.jpg + outlined cutout PNG)
+  stems/                Stem Studio
+    worker.py           separation process (main.py --stems-worker job.json): blocks, crossfades, FLAC out
+    engines.py          htdemucs via demucs-mlx (Apple Silicon) or PyTorch demucs (development)
+    analysis.py         key (chroma + Krumhansl profiles) and tempo (onset autocorrelation), waveform peaks
+    sessions.py         song library, job queue, progress
+    export.py           ffmpeg mixdown / per-stem export with key, speed and loop
+static/                 index.html, styles.css, app.js, studio.js/.css, img/, vendor/ (Signalsmith Stretch)
 bin/                    ffmpeg, ffprobe, deno (filled by setup_bins.sh, not committed)
 setup_bins.sh           downloads static macOS binaries into bin/
-build_mac.sh            builds dist/Man Bun Rip.app with PyInstaller
+build_mac.sh            builds the app with PyInstaller (EDITION=basic or advanced)
 ```
 
 ## Build the app (one time, on a Mac)
@@ -37,7 +71,8 @@ Requirements: macOS 12+, **Python 3.11+** (from [python.org](https://www.python.
 ```bash
 cd man-bun-rip
 chmod +x setup_bins.sh build_mac.sh
-./build_mac.sh
+./build_mac.sh                  # Man Bun Rip Advanced.app (with Stem Studio)
+EDITION=basic ./build_mac.sh    # Man Bun Rip.app (downloader only, much smaller)
 ```
 
 `build_mac.sh` will:
@@ -45,7 +80,7 @@ chmod +x setup_bins.sh build_mac.sh
 1. create `.venv` and install `requirements.txt` + PyInstaller,
 2. run `setup_bins.sh` to download static **ffmpeg**, **ffprobe** and **deno** into `bin/` (if missing),
 3. generate the app icon from the bassist illustration,
-4. build `dist/Man Bun Rip.app` (`--windowed --onedir`) with `static/` and `bin/` inside it,
+4. build `dist/Man Bun Rip Advanced.app` or, with `EDITION=basic`, `dist/Man Bun Rip.app` (`--windowed --onedir`) with `static/` and `bin/` inside it,
 5. clear quarantine attributes and ad-hoc sign the bundle.
 
 Then install it:
@@ -124,6 +159,17 @@ python main.py --server    # backend only; open the printed URL in a browser
 | POST | `/api/download-dir/choose` | open the native folder picker |
 | POST | `/api/reveal` | `{path}` → `open -R` (only files saved by the app) |
 | POST | `/api/update` | upgrade yt-dlp |
+| GET | `/api/studio/status` | is the separation engine installed, is the model downloaded |
+| GET/POST | `/api/stems` | list split songs / `{path, title}` → start splitting a file |
+| POST | `/api/stems/open` · `/api/stems/upload?filename=` | native file picker / raw-body upload |
+| GET/DELETE | `/api/stems/{id}` | song details (analysis, peaks) / delete |
+| GET | `/api/stems/{id}/progress` | Server-Sent Events splitting progress |
+| POST | `/api/stems/{id}/cancel` · `/retry` | cancel / retry a split |
+| GET | `/api/stems/{id}/audio/{stem}` | stem audio (FLAC) |
+| PATCH | `/api/stems/{id}/analysis` | `{key: {tonic, mode}, tempo}` confirm or correct |
+| POST | `/api/stems/{id}/export` | `{mode, format, semitones, speed, gains, stems, range, preview}` → `{task_id}` |
+
+All non-GET requests must come from the app's own page (checked via the `Origin` header).
 
 ## Troubleshooting
 
@@ -131,4 +177,10 @@ python main.py --server    # backend only; open the printed URL in a browser
 - **"Save folder is no longer available":** the folder was moved or an external drive unplugged. Click **Change…** to pick another.
 - **"ffmpeg was not found":** run `./setup_bins.sh`, then rebuild.
 
+- **Splitting fails with an out-of-memory message:** close other apps (especially browsers) and click **Try again**.
+
 Download only content you have the rights to use, and follow YouTube's Terms of Service.
+
+## Licence
+
+GPL-3.0 (see [LICENSE](LICENSE)), because exports can use ffmpeg's Rubber Band filter. Bundled third-party code: Signalsmith Stretch (MIT), demucs / demucs-mlx (MIT), yt-dlp (Unlicense), ffmpeg (GPL build).

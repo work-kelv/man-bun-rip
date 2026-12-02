@@ -5,6 +5,7 @@ then opens it inside a native window via pywebview.
 
     python main.py            # desktop window
     python main.py --server   # backend only (open the printed URL in a browser)
+    python main.py --stems-worker job.json   # internal: one Stem Studio split (see backend/stems/worker.py)
 """
 from __future__ import annotations
 
@@ -13,10 +14,19 @@ import sys
 import threading
 import time
 
-import uvicorn
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stems-worker":
+    # A separation worker: skip the server and the UI entirely.
+    from backend import paths as _paths
 
-from backend.paths import APP_NAME
-from backend.server import app, set_window
+    _paths.bootstrap()
+    from backend.stems.worker import run as _run_worker
+
+    sys.exit(_run_worker(sys.argv[2]))
+
+import uvicorn  # noqa: E402
+
+from backend.paths import APP_NAME  # noqa: E402
+from backend.server import app, set_window  # noqa: E402
 
 
 def free_port() -> int:
@@ -42,6 +52,15 @@ def main() -> None:
     port = free_port()
     server = start_server(port)
     url = f"http://127.0.0.1:{port}/"
+    from backend.paths import ui_prefs
+    from backend.paths import edition
+    params = []
+    if ui_prefs().get("theme") == "dark":
+        params.append("theme=dark")   # applied before first paint, so there's no white flash
+    if edition() == "basic":
+        params.append("edition=basic")
+    if params:
+        url += "?" + "&".join(params)
 
     if "--server" in sys.argv:
         print(f"{APP_NAME} running at {url}  (Ctrl+C to quit)", flush=True)

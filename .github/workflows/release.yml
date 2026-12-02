@@ -3,7 +3,7 @@ name: Build macOS app
 on:
   push:
     tags: ["v*"]        # pushing a tag like v1.0.0 builds and publishes a release
-  workflow_dispatch:     # manual run: build + test only, zip kept as a workflow artifact
+  workflow_dispatch:     # manual run: build + test only, zips kept as workflow artifacts
 
 permissions:
   contents: write
@@ -11,10 +11,12 @@ permissions:
 jobs:
   build-macos:
     runs-on: macos-latest   # Apple Silicon (arm64)
-    timeout-minutes: 40
+    timeout-minutes: 70
     env:
-      APP: "dist/Man Bun Rip.app"
-      ZIP: "Man-Bun-Rip-macOS-AppleSilicon.zip"
+      BASIC_APP: "dist/Man Bun Rip.app"
+      BASIC_ZIP: "Man-Bun-Rip-macOS-AppleSilicon.zip"
+      ADV_APP: "dist/Man Bun Rip Advanced.app"
+      ADV_ZIP: "Man-Bun-Rip-Advanced-macOS-AppleSilicon.zip"
     steps:
       - uses: actions/checkout@v4
 
@@ -22,40 +24,95 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build the .app
-        run: PYTHON=python ./build_mac.sh
-
-      - name: Smoke-test the bundled app
+      - name: Smoke-test helper
         run: |
-          BIN="$APP/Contents/MacOS/Man Bun Rip"
-          "$BIN" --server > server.log 2>&1 &
+          cat > "$RUNNER_TEMP/smoke.sh" <<'EOF'
+          # usage: smoke.sh "<path to .app>" <expected edition>
+          set -euo pipefail
+          APP="$1"; NAME="$(basename "$APP" .app)"
+          "$APP/Contents/MacOS/$NAME" --server > server.log 2>&1 &
           PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          URL=""
           for i in $(seq 1 60); do
             URL=$(grep -o 'http://127.0.0.1:[0-9]*/' server.log | head -n1 || true)
             [ -n "$URL" ] && break
             sleep 1
           done
           cat server.log
-          [ -n "$URL" ] || { echo "App did not start"; kill $PID; exit 1; }
-          curl -fsS "${URL}api/health" | tee health.json
-          grep -q '"ffmpeg": *"/' health.json || { echo "Bundled ffmpeg missing"; kill $PID; exit 1; }
+          [ -n "$URL" ] || { echo "App did not start"; exit 1; }
+          curl -fsS "${URL}api/health" | tee health.json; echo
+          grep -q '"ffmpeg": *"/' health.json || { echo "Bundled ffmpeg missing"; exit 1; }
+          grep -q "\"edition\": *\"$2\"" health.json || { echo "Wrong edition"; exit 1; }
           curl -fsS "${URL}api/search?q=vulfpeck%20dean%20town" | head -c 300; echo
           curl -fsS -o /dev/null "${URL}static/img/bassist-cutout.png"
-          kill $PID
+          curl -fsS "${URL}api/studio/status"; echo
+          EOF
 
-      - name: Zip the app (keeps the signature intact)
-        run: ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+      # ---------------------------------------------------------------- Man Bun Rip (downloader only)
+      - name: Build Man Bun Rip
+        run: EDITION=basic PYTHON=python ./build_mac.sh
+
+      - name: Smoke-test Man Bun Rip
+        run: bash "$RUNNER_TEMP/smoke.sh" "$BASIC_APP" basic
+
+      - name: Zip Man Bun Rip (keeps the signature intact)
+        run: ditto -c -k --sequesterRsrc --keepParent "$BASIC_APP" "$BASIC_ZIP"
+
+      # ---------------------------------------------------------------- Man Bun Rip Advanced (+ Stem Studio)
+      - name: Build Man Bun Rip Advanced
+        run: EDITION=advanced PYTHON=python ./build_mac.sh
+
+      - name: Smoke-test Man Bun Rip Advanced
+        run: bash "$RUNNER_TEMP/smoke.sh" "$ADV_APP" advanced
+
+      - name: Smoke-test Stem Studio (informational)
+        # GitHub's Mac runners are VMs and Metal may be unavailable, so this never blocks a release.
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          BIN="$ADV_APP/Contents/MacOS/Man Bun Rip Advanced"
+          bin/ffmpeg -v error -f lavfi -i "sine=frequency=110:duration=20" -ac 2 -ar 44100 "$RUNNER_TEMP/test.wav"
+          "$BIN" --server > studio.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do
+            URL=$(grep -o 'http://127.0.0.1:[0-9]*/' studio.log | head -n1 || true)
+            [ -n "$URL" ] && break
+            sleep 1
+          done
+          curl -fsS "${URL}api/studio/status"; echo
+          ID=$(curl -fsS -X POST "${URL}api/stems" -H "Content-Type: application/json" \
+            -d "{\"path\": \"$RUNNER_TEMP/test.wav\", \"title\": \"CI test\"}" \
+            | python -c "import json,sys; print(json.load(sys.stdin)['id'])")
+          STATUS=queued
+          for i in $(seq 1 120); do
+            STATUS=$(curl -fsS "${URL}api/stems/$ID" | python -c "import json,sys; print(json.load(sys.stdin)['status'])")
+            if [ "$STATUS" = done ] || [ "$STATUS" = error ]; then break; fi
+            sleep 5
+          done
+          curl -fsS "${URL}api/stems/$ID" | head -c 800; echo
+          tail -n 40 "$HOME/Library/Application Support/Man Bun Rip/Stem Studio/$ID/worker.log" || true
+          kill $PID
+          [ "$STATUS" = done ]
+
+      - name: Zip Man Bun Rip Advanced
+        run: ditto -c -k --sequesterRsrc --keepParent "$ADV_APP" "$ADV_ZIP"
+
+      - name: Sizes
+        run: ls -lh "$BASIC_ZIP" "$ADV_ZIP"
 
       - uses: actions/upload-artifact@v4
         with:
           name: man-bun-rip-macos
-          path: ${{ env.ZIP }}
+          path: |
+            ${{ env.BASIC_ZIP }}
+            ${{ env.ADV_ZIP }}
 
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$ZIP" \
+          gh release create "$GITHUB_REF_NAME" "$BASIC_ZIP" "$ADV_ZIP" \
             --title "Man Bun Rip $GITHUB_REF_NAME" \
             --notes-file .github/release-notes.md

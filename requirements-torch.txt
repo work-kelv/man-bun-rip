@@ -1,0 +1,8 @@
+# Development only: lets Stem Studio split songs on Windows/Linux/Intel Macs with PyTorch.
+# The Mac app uses demucs-mlx instead (see requirements.txt).
+#   pip install -r requirements.txt -r requirements-torch.txt
+# On Windows/Linux without an NVIDIA GPU, the CPU build is much smaller:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1
+torchaudio>=2.1
+demucs>=4.0

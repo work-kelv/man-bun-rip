@@ -3,3 +3,7 @@ uvicorn>=0.29
 pywebview>=5.0
 # [default] pulls in yt-dlp-ejs (YouTube JS challenge solver, used with deno) + certifi etc.
 yt-dlp[default]>=2025.11.12
+numpy>=1.26
+# Stem Studio's separation engine (htdemucs on Apple's MLX). Apple Silicon only; for other
+# computers during development, see requirements-torch.txt.
+demucs-mlx>=1.6,<2; sys_platform == "darwin" and platform_machine == "arm64"

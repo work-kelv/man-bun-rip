@@ -239,6 +239,15 @@
               } catch (err) { showNotice(err.message); }
             });
             actions.append(reveal);
+            if (window.MBR.studio && window.MBR.studio.available) {
+              const split = document.createElement("button");
+              split.type = "button";
+              split.className = "btn btn-ghost btn-sm";
+              split.textContent = "Split into stems";
+              split.title = "Open this song in Stem Studio";
+              split.addEventListener("click", () => window.MBR.studio.splitFile(s.filepath, s.title));
+              actions.prepend(split);
+            }
             let file = $(".job-file", el);
             if (!file) { file = document.createElement("div"); file.className = "job-file"; el.append(file); }
             file.textContent = s.filename;
@@ -303,6 +312,7 @@
   els.themeBtn.addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     try { localStorage.setItem("mbr-theme", next); } catch { /* storage unavailable */ }
+    api("/api/prefs", { method: "POST", body: JSON.stringify({ theme: next }) }).catch(() => {});
     applyTheme(next);
   });
   applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
@@ -349,6 +359,14 @@
       els.updateBtn.textContent = "Update yt-dlp";
     }
   });
+
+  // Shared with studio.js
+  window.MBR = Object.assign(window.MBR || {}, { api, showNotice, REVEAL_LABEL, IS_MAC, showFolder });
+
+  // The saved theme (the window may have lost its storage since last time).
+  api("/api/prefs").then((p) => {
+    if (p && (p.theme === "dark" || p.theme === "light")) applyTheme(p.theme);
+  }).catch(() => {});
 
   loadHealth();
   els.input.focus();

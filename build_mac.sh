@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Builds "dist/Man Bun Rip.app" with PyInstaller (--windowed --onedir).
+# Builds the Mac app with PyInstaller (--windowed --onedir). Two editions:
 #
-#   ./build_mac.sh
+#   ./build_mac.sh                    # dist/Man Bun Rip Advanced.app  (downloader + Stem Studio)
+#   EDITION=basic ./build_mac.sh      # dist/Man Bun Rip.app           (downloader only, small)
 #   PYTHON=/opt/homebrew/bin/python3.12 ./build_mac.sh   # pick a specific Python 3.11+
 set -euo pipefail
 
 cd "$(dirname "$0")"
-APP_NAME="Man Bun Rip"
-BUNDLE_ID="com.manbunrip.app"
+EDITION="${EDITION:-advanced}"
+case "$EDITION" in
+  basic)    APP_NAME="Man Bun Rip";          BUNDLE_ID="com.manbunrip.app" ;;
+  advanced) APP_NAME="Man Bun Rip Advanced"; BUNDLE_ID="com.manbunrip.advanced" ;;
+  *) echo "EDITION must be basic or advanced" >&2; exit 1 ;;
+esac
+echo "Building $APP_NAME ($EDITION)"
 PYTHON="${PYTHON:-python3}"
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "Build on macOS." >&2; exit 1; }
@@ -50,6 +56,24 @@ if [[ ! -f "$ICON" ]]; then
 fi
 
 # 4. PyInstaller -----------------------------------------------------------------
+# Stem Studio's engine (MLX + demucs-mlx) ships its Metal kernels and data files as package
+# data, so collect those packages whole. Skipped if not installed (e.g. on an Intel Mac).
+# The basic edition leaves them (and torch) out entirely.
+STEM_ARGS=()
+for pkg in mlx demucs_mlx mlx_audio_io mlx_spectro; do
+  if [[ "$EDITION" == basic ]]; then
+    STEM_ARGS+=(--exclude-module "$pkg")
+  elif python -c "import $pkg" 2>/dev/null; then
+    STEM_ARGS+=(--collect-all "$pkg")
+  else
+    echo "  (Stem Studio: $pkg not installed, skipping)"
+  fi
+done
+if [[ "$EDITION" == basic ]]; then
+  STEM_ARGS+=(--exclude-module torch --exclude-module torchaudio --exclude-module demucs)
+fi
+echo "$EDITION" > build/EDITION
+
 echo "→ Running PyInstaller"
 rm -rf "dist/$APP_NAME.app" "dist/$APP_NAME"
 pyinstaller \
@@ -59,6 +83,7 @@ pyinstaller \
   --osx-bundle-identifier "$BUNDLE_ID" \
   --icon "$ICON" \
   --add-data "static:static" \
+  --add-data "build/EDITION:." \
   --add-binary "bin/ffmpeg:bin" \
   --add-binary "bin/ffprobe:bin" \
   --add-binary "bin/deno:bin" \
@@ -67,6 +92,9 @@ pyinstaller \
   --collect-submodules uvicorn \
   --collect-submodules webview \
   --hidden-import backend.server \
+  --hidden-import backend.stems.worker \
+  --hidden-import backend.stems.engines \
+  ${STEM_ARGS[@]+"${STEM_ARGS[@]}"} \
   main.py
 
 APP="dist/$APP_NAME.app"

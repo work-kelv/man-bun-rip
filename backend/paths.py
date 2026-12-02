@@ -16,6 +16,18 @@ def resource_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def edition() -> str:
+    """"basic" (downloader only) or "advanced" (with Stem Studio). The Mac build writes an
+    EDITION file into the bundle; running from source is advanced unless MBR_EDITION says otherwise."""
+    value = os.environ.get("MBR_EDITION", "")
+    if not value:
+        try:
+            value = (resource_root() / "EDITION").read_text(encoding="utf-8").strip()
+        except OSError:
+            value = "advanced"
+    return "basic" if value.lower() == "basic" else "advanced"
+
+
 def static_dir() -> Path:
     return resource_root() / "static"
 
@@ -64,6 +76,25 @@ def load_settings() -> dict:
 
 def save_settings(settings: dict) -> None:
     _settings_file().write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+UI_PREF_KEYS = {"theme", "metronome"}
+
+
+def ui_prefs() -> dict:
+    prefs = load_settings().get("ui")
+    return prefs if isinstance(prefs, dict) else {}
+
+
+def set_ui_prefs(changes: dict) -> dict:
+    settings = load_settings()
+    prefs = settings.get("ui") if isinstance(settings.get("ui"), dict) else {}
+    for key, value in changes.items():
+        if key in UI_PREF_KEYS:
+            prefs[key] = value
+    settings["ui"] = prefs
+    save_settings(settings)
+    return prefs
 
 
 def downloads_dir() -> Path:
