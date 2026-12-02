@@ -2,7 +2,9 @@
 
 A macOS desktop app for bass practice: search YouTube and download tracks as MP3, WAV, M4A or video, optionally slowed down without changing the pitch. **Stem Studio** then splits any song into bass, drums, vocals and everything else, so you can mute the bass and play along, loop a section, change the key and export your own practice track. Everything happens in the app window. You never need the Terminal once the app is built.
 
-![Man Bun Rip](static/img/bassist.jpg)
+**[Download and install guide](INSTALL.md)** (for players: no Terminal needed). Two versions: **Man Bun Rip** (find and download) and **Man Bun Rip Advanced** (adds Stem Studio).
+
+![Find & Download: search results with download buttons](docs/img/find.png)
 
 ## What it does
 
@@ -15,9 +17,11 @@ A macOS desktop app for bass practice: search YouTube and download tracks as MP3
 | **Choose where to save** | Defaults to your **Desktop**. **Change…** in the sidebar opens a folder picker; the choice is remembered. Files are named like `VULFPECK - Dean Town (80% speed).mp3`, with a **Show in Finder** button when done. |
 | **Light & dark mode** | Light by default; the moon/sun button in the top-right switches theme (remembered). |
 | **Update yt-dlp** | Header button. YouTube changes often; if downloads start failing, click this and restart the app. |
-| **Stem Studio** | Second tab. Splits a song into **bass / drums / vocals / everything else** with [htdemucs](https://github.com/facebookresearch/demucs) running on Apple's GPU via [demucs-mlx](https://pypi.org/project/demucs-mlx/). See below. |
+| **Stem Studio** | Second tab, in **Man Bun Rip Advanced**. Splits a song into **bass / drums / vocals / everything else** with [htdemucs](https://github.com/facebookresearch/demucs) running on Apple's GPU via [demucs-mlx](https://pypi.org/project/demucs-mlx/). See below. |
 
 ## Stem Studio
+
+![Stem Studio: four coloured tracks with a loop, bar ruler, master fader and DAW-style transport](docs/img/studio.png)
 
 Open the **Stem Studio** tab, then drop a song on the window, click **Open audio file…**, or click **Split into stems** on any finished download.
 
@@ -27,8 +31,14 @@ Open the **Stem Studio** tab, then drop a song on the window, click **Open audio
 - **Playhead and loop:** click the tracks to jump there; drag across them to make an A–B loop, then drag its edges to adjust. **A** / **B** set the loop at the playhead.
 - **Key and speed:** shift the key ±12 semitones and slow down to 50%, live while it plays ([Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) in an AudioWorklet).
 - **Time signature:** 2/4, 3/4, 4/4, 5/4, 7/4, 6/8 or 12/8 per song (click the chip next to the tempo). It sets the bars, accents, beat dots, loop lengths and the exported click; 6/8 and 12/8 count the dotted quarter, clicking in threes. Tapped and detected tempos are rounded to the nearest half BPM.
-- **Metronome:** the metronome button at the top right turns it on; it follows the song's beat (and your speed and loop). The menu next to it picks the sound (*Woodblock*, *Beep*, *Cowbell*), the subdivision (beats, 8ths, triplets, 16ths), the accent (none, beat 1, beats 1 & 3, or the 2 & 4 backbeat), and the click volume. Setting the tempo lines the click up with the drums automatically; **Sync to the music** does it again (and fine-tunes an estimated tempo so the click doesn't drift), and **Earlier / Later** nudge it 5 ms at a time (Shift: 1 ms). If the accent lands on the wrong beat, *One beat ← / →* moves beat 1 (this also renumbers the bars). **Set by ear** detaches the click from the song: play it and press **T** on every beat 1 (about 10 times; taps are averaged and stray ones ignored, and the speaker button mutes the click while you tap), adjust BPM and the 1 ms nudge while watching the flashing beat dots, then **Use this click** to make it the song's tempo, beat grid and bar 1.
+- **Metronome:** the metronome button at the top right turns it on; it follows the song's beat (and your speed and loop). The menu next to it picks the sound (*Woodblock*, *Beep*, *Cowbell*), the subdivision (beats, 8ths, triplets, 16ths), the accent (none, beat 1, beats 1 & 3, or the 2 & 4 backbeat), and the click volume. Setting the tempo lines the click up with the drums automatically; **Sync to the music** does it again (and fine-tunes an estimated tempo so the click doesn't drift), and **← 1 ms / 1 ms →** fine-tune it (Shift: 10 ms). If the accent lands on the wrong beat, *One beat ← / →* moves beat 1 (this also renumbers the bars). **Set by ear** detaches the click from the song: play it and press **T** on every beat 1 (about 10 times; taps are averaged and stray ones ignored, and the speaker button mutes the click while you tap), adjust BPM and the 1 ms nudge while watching the flashing beat dots, then **Use this click** to make it the song's tempo, beat grid and bar 1.
 - **Export:** *What you hear* as one file, or *Separate files* per track; with or without the key/speed change; optionally **with the click** (your metronome settings, on the synced beat, unaffected by the key change; a separate `click` file in stems mode); whole song or just the loop; MP3 320k or WAV. Uses ffmpeg (Rubber Band when available) and saves to the same folder as downloads.
+
+| Metronome menu | Setting the click by ear |
+|---|---|
+| ![Metronome menu: sync, fine-tune, sound, subdivision, time signature, accent, volume](docs/img/metronome.png) | ![Set by ear panel: tap on beat 1, BPM, mute, 1 ms nudge, Use this click](docs/img/set-by-ear.png) |
+
+![Export: what you hear or separate tracks, include the click, loop only, MP3 or WAV](docs/img/export.png)
 
 | Key | Action |
 |---|---|
