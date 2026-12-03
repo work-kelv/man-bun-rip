@@ -109,6 +109,8 @@ class SessionManager:
             except (OSError, ValueError):
                 continue
             if data.get("status") in ("queued", "running"):
+                if _alive(data.get("owner_pid")):
+                    continue   # another copy of the app is still splitting it
                 data["status"] = "error"
                 data["error"] = "Man Bun Rip was closed before this song finished splitting."
                 self._write(data)
@@ -249,7 +251,7 @@ class SessionManager:
             "engine": engine, "model_ready": ready,
         }), encoding="utf-8")
         job.update(status="running", stage="decode", downloading_model=not ready)
-        self._mark(job.session_id, status="running", error=None)
+        self._mark(job.session_id, status="running", error=None, owner_pid=os.getpid())
 
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         with (folder / "worker.log").open("w", encoding="utf-8") as log:
@@ -437,6 +439,20 @@ class SessionManager:
         if not path.is_file():
             raise StudioError("This track isn't ready yet.")
         return path
+
+
+def _alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        return False   # os.kill(pid, 0) would terminate it on Windows; dev only, so don't guess
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True    # exists, owned by someone else
+    return True
 
 
 manager = SessionManager()

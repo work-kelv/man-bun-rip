@@ -92,6 +92,7 @@ jobs:
           done
           curl -fsS "${URL}api/stems/$ID" | head -c 800; echo
           tail -n 40 "$HOME/Library/Application Support/Man Bun Rip/Stem Studio/$ID/worker.log" || true
+          echo "--- app log"; cat studio.log
           kill $PID
           [ "$STATUS" = done ]
 

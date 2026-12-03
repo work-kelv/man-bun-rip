@@ -9,10 +9,16 @@ then opens it inside a native window via pywebview.
 """
 from __future__ import annotations
 
+import multiprocessing
 import socket
 import sys
 import threading
 import time
+
+if __name__ == "__main__":
+    # In the built app, helper processes that libraries start (multiprocessing's resource tracker,
+    # worker pools) re-run this executable; this hands them off instead of starting a second app.
+    multiprocessing.freeze_support()
 
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stems-worker":
     # A separation worker: skip the server and the UI entirely.
