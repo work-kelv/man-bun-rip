@@ -116,7 +116,7 @@ Pushing a tag like `v1.2.0` runs [.github/workflows/release.yml](.github/workflo
 
 ### Intel Macs
 
-The script detects your architecture. On Intel, Advanced uses PyTorch 2.2.2 (its last Intel Mac release) on the CPU instead of MLX, and ffmpeg comes from [evermeet.cx](https://evermeet.cx/ffmpeg/). If that download fails, point the script at any static x86_64 build (a zip URL or a local file):
+The script detects your architecture. On Intel, Advanced uses PyTorch 2.2.2 (its last Intel Mac release) on the CPU instead of MLX, and ffmpeg comes from [martin-riedl.de](https://ffmpeg.martin-riedl.de/). If that download fails, point the script at any static x86_64 build (a zip URL or a local file):
 
 ```bash
 FFMPEG_SRC=/path/to/ffmpeg FFPROBE_SRC=/path/to/ffprobe ./setup_bins.sh --force
