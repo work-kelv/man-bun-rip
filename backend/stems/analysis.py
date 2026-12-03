@@ -166,6 +166,73 @@ def align_beats(drums_mono: np.ndarray, bpm: float, sr: int = TEMPO_SR) -> dict:
 
 # ------------------------------------------------------------------ key
 
+ONSET_VERSION = 1
+
+
+def detect_onsets(mono: np.ndarray, sr: int = TEMPO_SR) -> dict:
+    """Every attack (hit / note start) in a stem, for the groove view.
+
+    Uses the same latency-corrected attack envelope as `align_beats`, so a hit that sits exactly on
+    the synced click measures 0 ms. Peaks are refined between frames (~3 ms) with a parabola.
+
+    Also returns *pulse clarity* in sliding windows: the height of the strongest autocorrelation
+    peak of the envelope at a musical tempo lag (0 = no steady pulse, 1 = perfectly periodic), and
+    the window's attack level, so the app can tell a laid-back groove from a free-time section.
+    """
+    empty = {"v": ONSET_VERSION, "times": [], "strength": [], "window": 4.0, "hop": 1.0, "clarity": [], "level": []}
+    att = _attack_envelope(mono, sr)
+    if att is None:
+        return empty
+    times, env = att
+    fps = sr / ALIGN_HOP
+    ref = float(np.percentile(env[env > 0], 99)) if np.any(env > 0) else 0.0
+    if ref <= 0:
+        return empty
+
+    # --- onsets: local maxima within ±30 ms that stand out from the last second or so
+    rad = max(1, int(round(0.03 * fps)))
+    padded = np.pad(env, (rad, rad))
+    local_max = np.lib.stride_tricks.sliding_window_view(padded, 2 * rad + 1).max(axis=1)
+    win = max(1, int(fps))
+    local_mean = np.convolve(env, np.ones(win) / win, mode="same")
+    cand = np.flatnonzero((env == local_max) & (env >= 0.07 * ref) & (env >= 1.3 * local_mean))
+    keep: list[int] = []
+    for i in cand:                      # plateaus can give neighbouring equal maxima
+        if not keep or i - keep[-1] > rad:
+            keep.append(int(i))
+    idx = np.array([i for i in keep if 0 < i < env.size - 1], dtype=int)
+    a, b, c = env[idx - 1], env[idx], env[idx + 1]
+    denom = a - 2 * b + c
+    frac = np.where(np.abs(denom) > 1e-12, 0.5 * (a - c) / np.where(denom == 0, 1, denom), 0.0)
+    onset_t = (idx + np.clip(frac, -0.5, 0.5)) / fps + ALIGN_LATENCY
+    strength = np.minimum(1.0, b / ref)
+
+    # --- pulse clarity in 4 s windows, every second
+    window, hop = 4.0, 1.0
+    wn, hn = int(window * fps), int(hop * fps)
+    lag_lo, lag_hi = int(0.2 * fps), int(1.6 * fps)   # 37-300 BPM, or their bars
+    clarity, level = [], []
+    for start in range(0, max(1, env.size - wn // 2), hn):
+        seg = env[start:start + wn]
+        lvl = float(seg.mean() / ref) if seg.size else 0.0
+        level.append(round(lvl, 4))
+        if seg.size < lag_hi + 8 or not np.any(seg):
+            clarity.append(0.0)
+            continue
+        x = seg - seg.mean()
+        spec = np.fft.rfft(x, 2 * x.size)
+        r = np.fft.irfft(spec * np.conj(spec))[: x.size]
+        if r[0] <= 0:
+            clarity.append(0.0)
+            continue
+        r = r / r[0] * x.size / np.maximum(1, x.size - np.arange(x.size))   # unbiased
+        clarity.append(round(float(np.clip(r[lag_lo:lag_hi].max(), 0.0, 1.0)), 3))
+
+    return {"v": ONSET_VERSION, "times": [round(float(t), 4) for t in onset_t],
+            "strength": [round(float(s), 3) for s in strength],
+            "window": window, "hop": hop, "clarity": clarity, "level": level}
+
+
 def chroma_profile(pitched_mono: np.ndarray, sr: int = KEY_SR) -> np.ndarray:
     """Summed per-frame chroma (each frame L2-normalised so loud passages don't dominate)."""
     n_fft, hop = 8192, 4096

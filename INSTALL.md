@@ -74,6 +74,10 @@ If downloads start failing, click **Update yt-dlp** at the top right, then quit 
 
 ![Set by ear](docs/img/set-by-ear.png)
 
+### Groove timing
+
+The **Groove** badge next to the metronome shows how tight the drums are against the click, for example *57% on · 13% behind · 30% ahead*. On the tracks, **green** marks hits on the beat, **amber** marks hits behind (laid back) and **cyan** marks hits ahead (pushed). Click the badge to change how strict "on the beat" is (±5, ±10 or ±20 ms). Press **G** to hide the colours. If you've made a loop, the numbers are for the loop only.
+
 The app remembers the click and your mix for each song.
 
 ### Save a practice track
@@ -90,5 +94,6 @@ Click **Export…** at the bottom right. Choose *What you hear* or *Separate fil
 | ← / → | back / forward 5 seconds (Shift: one bar) |
 | L | loop on / off |
 | C | click on / off |
+| G | groove colours on / off |
 | 1–4 | solo bass / drums / vocals / other |
 | Shift + 1–4 | mute bass / drums / vocals / other |

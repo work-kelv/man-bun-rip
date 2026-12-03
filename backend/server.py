@@ -392,6 +392,14 @@ def stems_mix(session_id: str, body: dict) -> dict:
     return {"saved": True}
 
 
+@app.get("/api/stems/{session_id}/onsets")
+def stems_onsets(session_id: str, stem: str = Query("drums")) -> dict:
+    try:
+        return studio.onsets(session_id, stem)
+    except StudioError as exc:
+        raise _studio_fail(exc) from exc
+
+
 @app.post("/api/stems/{session_id}/sync")
 def stems_sync(session_id: str) -> dict:
     try:

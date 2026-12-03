@@ -458,3 +458,27 @@ kbd {
   .tp-group .tp-label { display: none; }
 
 }
+
+/* ---------------------------------------------------------------- groove (micro-timing) */
+.groove-chip {
+  display: inline-flex; align-items: center; gap: 8px; margin-left: auto; margin-right: 10px;
+  height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.groove-chip:hover { border-color: var(--line-strong); }
+.groove-chip.dim { opacity: .6; }
+.groove-chip small { font-size: 12px; color: var(--ink-2); }
+.groove-chip b { font-weight: 700; }
+.groove-label { font-weight: 700; color: var(--ink); }
+.groove-bar { display: inline-flex; width: 64px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); flex: none; }
+.groove-bar i { display: block; height: 100%; }
+.groove-big .groove-bar { width: 100%; height: 12px; border-radius: 6px; margin: 4px 0 10px; }
+.groove-legend { display: grid; gap: 6px; font-size: 12.5px; margin-bottom: 8px; }
+.groove-legend div { display: flex; align-items: center; gap: 8px; }
+.groove-legend i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.groove-legend span { flex: 1; color: var(--ink-2); }
+.groove-legend b { font-variant-numeric: tabular-nums; }
+.groove-feel { font-size: 12.5px; font-weight: 600; margin: 4px 0 6px; }
+.groove-warn { font-size: 12px; margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: rgba(245, 158, 11, .12); color: var(--ink); }
+.groove-show { margin-top: 10px; }
+@media (max-width: 1240px) { .groove-chip small { display: none; } }

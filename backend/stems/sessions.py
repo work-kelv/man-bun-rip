@@ -366,6 +366,30 @@ class SessionManager:
         drums = decode(self.stem_path(session_id, "drums"), analysis.TEMPO_SR, 1)[0]
         return analysis.align_beats(drums, bpm, analysis.TEMPO_SR)["offset"]
 
+    def onsets(self, session_id: str, stem: str) -> dict:
+        """Attacks in the drums or bass stem (cached next to the stems)."""
+        from . import analysis
+        if stem not in ("drums", "bass"):
+            raise StudioError("Groove timing works on the drums or the bass.")
+        self._read(session_id)  # exists?
+        cache = self._dir(session_id) / f"onsets-{stem}.json"
+        try:
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if data.get("v") == analysis.ONSET_VERSION:
+                return data
+        except (OSError, ValueError):
+            pass
+        from .audio import decode
+        try:
+            mono = decode(self.stem_path(session_id, stem), analysis.TEMPO_SR, 1)[0]
+        except Exception as exc:  # noqa: BLE001 - surface as a friendly error
+            raise StudioError("Couldn't read that track.") from exc
+        data = analysis.detect_onsets(mono, analysis.TEMPO_SR)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, cache)
+        return data
+
     def sync_beats(self, session_id: str) -> dict:
         """Confirm the current tempo (confirmed, else estimated) and line the beat grid up with the drums."""
         data = self._read(session_id)

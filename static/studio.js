@@ -960,6 +960,10 @@
     renderLoop();
     renderClick();
     renderMaster();
+    grooveMemo = { key: "", result: null };
+    lastGrooveKey = null;
+    renderGroove();
+    loadOnsets();
     setTransportEnabled(false);
     requestAnimationFrame(() => { layoutCanvas(); draw(); });
     loadAudio(id);
@@ -1446,6 +1450,287 @@
   els.loopOn.addEventListener("click", toggleLoop);
   els.loopClear.addEventListener("click", () => setLoop({ start: 0, end: 0, on: false }));
 
+  // ================================================================== groove (micro-timing)
+  // Every hit in the drums (or bass) is matched to the nearest 16th (triplet in 3-feels) of the click
+  // grid. delta = hit - grid point: within ±tol ms it's on the beat, earlier is pushed, later is laid back.
+  // Bars where the music has left the grid altogether (free-time intros, rubato) are found and left out.
+  const GROOVE = {
+    on: { color: "#10B981", label: "On the beat" },
+    ahead: { color: "#06B6D4", label: "Ahead (pushed)" },
+    behind: { color: "#F59E0B", label: "Behind (laid back)" },
+    off: { color: "#94A3B8", label: "Off the grid" },
+  };
+  const GROOVE_TOLS = [5, 10, 20];
+  const GROOVE_MIN_STRENGTH = 0.15;   // ghost notes and bleed are drawn faintly but not counted
+  const FREE_ALIGN_MS = 25;           // "near the grid" for the free-time test
+  const grooveCfg = () => ({ show: true, source: "drums", tol: 5, grid: "auto", ...(current.mix.groove || {}), source: "drums" });
+  const onsetCache = {};              // `${id}:${stem}` -> data | Promise
+  let grooveMemo = { key: "", result: null };
+
+  function loadOnsets() {
+    if (!current) return;
+    const { source } = grooveCfg();
+    const k = `${current.id}:${source}`;
+    if (onsetCache[k]) return;
+    const id = current.id;
+    onsetCache[k] = api(`/api/stems/${id}/onsets?stem=${source}`).then((data) => {
+      onsetCache[k] = data;
+      if (current && current.id === id) { grooveMemo.key = ""; staticDirty = true; draw(); renderGroove(); }
+    }).catch((err) => { delete onsetCache[k]; notify(err.message); });
+    renderGroove();
+  }
+  const onsetData = () => {
+    const d = current && onsetCache[`${current.id}:${grooveCfg().source}`];
+    return d && !(d instanceof Promise) ? d : null;
+  };
+  /** Which grid the playing is measured against: 16ths, or triplets for shuffles / 6/8. "auto" picks
+   *  whichever one the hits actually land on (straight wins unless triplets fit clearly better). */
+  let autoDivMemo = { key: "", div: 4 };
+  function grooveDiv(g) {
+    const cfg = grooveCfg();
+    if (cfg.grid === "16") return 4;
+    if (cfg.grid === "3") return 3;
+    const data = onsetData();
+    if (!data) return sigNow().compound ? 3 : 4;
+    const key = `${current.id}|${g.beat}|${g.offset}`;
+    if (autoDivMemo.key === key) return autoDivMemo.div;
+    const near = (div) => {
+      const step = g.beat / div;
+      let n = 0;
+      data.times.forEach((t, i) => {
+        if (data.strength[i] < GROOVE_MIN_STRENGTH) return;
+        const dt = t - (g.offset + Math.round((t - g.offset) / step) * step);
+        if (Math.abs(dt) <= FREE_ALIGN_MS / 1000 / 2) n++;
+      });
+      return n;
+    };
+    const n16 = near(4);
+    const n3 = near(3);
+    const div = n3 > n16 * (sigNow().compound ? 0.9 : 1.15) ? 3 : 4;
+    autoDivMemo = { key, div };
+    return div;
+  }
+  const grooveStep = (g) => g.beat / grooveDiv(g);
+  const grooveClass = (d, tol) => (d == null ? "off" : d < -tol ? "ahead" : d > tol ? "behind" : "on");
+
+  /** Changes whenever the groove numbers would: grid, source, window, loop. "" = nothing to show. */
+  function grooveKey() {
+    if (!current) return "";
+    const g = beatGrid(true);
+    if (!g || !onsetData()) return "";
+    const cfg = grooveCfg();
+    const l = current.mix.loop;
+    const inLoop = l.on && l.end - l.start > 0.05;
+    return [current.id, cfg.source, cfg.tol, cfg.grid, cfg.show, g.beat, g.offset, g.beats, grooveStep(g), inLoop ? `${l.start}-${l.end}` : "all"].join("|");
+  }
+
+  /** Hits classified against the grid, per-bar summary, free-time runs and the breakdown. */
+  function analyseGroove() {
+    const data = onsetData();
+    const g = beatGrid(true);
+    if (!data || !g) return null;
+    const cfg = grooveCfg();
+    const l = current.mix.loop;
+    const inLoop = l.on && l.end - l.start > 0.05;
+    const step = grooveStep(g);
+    const key = grooveKey();
+    if (grooveMemo.key === key) return grooveMemo.result;
+
+    const maxMatch = Math.min(0.4 * step, 0.06);          // further than this from any 16th: not "a groove"
+    const hits = data.times.map((t, i) => {
+      const k = Math.round((t - g.offset) / step);
+      const dt = t - (g.offset + k * step);
+      const d = Math.abs(dt) <= maxMatch ? dt * 1000 : null;
+      return { t, s: data.strength[i], d, cls: grooveClass(d, cfg.tol) };
+    });
+
+    // --- per bar: grid alignment, IOI regularity and pulse clarity -> free time?
+    const bars = [];
+    const firstBar = Math.floor(-g.offset / g.bar);
+    let hi = 0;
+    for (let b = firstBar; g.offset + b * g.bar < current.duration; b++) {
+      const t0 = g.offset + b * g.bar;
+      const t1 = t0 + g.bar;
+      while (hi < hits.length && hits[hi].t < t0) hi++;
+      const strong = [];
+      for (let j = hi; j < hits.length && hits[j].t < t1; j++) if (hits[j].s >= GROOVE_MIN_STRENGTH) strong.push(hits[j]);
+      const near = strong.filter((x) => x.d != null && Math.abs(x.d) <= FREE_ALIGN_MS).length;
+      let iois = 0; let regular = 0;
+      for (let j = 1; j < strong.length; j++) {
+        const ioi = strong[j].t - strong[j - 1].t;
+        const n = Math.round(ioi / step);
+        iois++;
+        if (n >= 1 && Math.abs(ioi - n * step) <= FREE_ALIGN_MS / 1000) regular++;
+      }
+      const w0 = Math.max(0, Math.floor((t0 + t1) / 2 / data.hop - data.window / data.hop / 2));
+      const cl = data.clarity.slice(w0, w0 + Math.max(1, Math.round(g.bar / data.hop)));
+      const clarity = cl.length ? cl.reduce((a, v) => a + v, 0) / cl.length : 0;
+      const matched = strong.filter((x) => x.d != null).map((x) => x.d).sort((a, z) => a - z);
+      const median = matched.length ? matched[Math.floor(matched.length / 2)] : null;
+      const align = strong.length ? near / strong.length : 1;
+      const ioiFit = iois ? regular / iois : 1;
+      const free = strong.length >= 3 && align < 0.3 && (clarity < 0.3 || ioiFit < 0.4);
+      bars.push({ t0, t1, n: strong.length, median, cls: matched.length >= 2 ? grooveClass(median, cfg.tol) : null, align, ioiFit, clarity, free });
+    }
+    // Free time only counts when it lasts 2 s or more (one odd fill isn't free time).
+    for (let i = 0; i < bars.length;) {
+      if (!bars[i].free) { i++; continue; }
+      let j = i;
+      while (j < bars.length && bars[j].free) j++;
+      if (bars[j - 1].t1 - bars[i].t0 < 2) for (let k = i; k < j; k++) bars[k].free = false;
+      i = j;
+    }
+    const freeAt = (t) => {
+      const b = Math.floor((t - g.offset) / g.bar) - firstBar;
+      return b >= 0 && b < bars.length && bars[b].free;
+    };
+    const freeRuns = [];
+    for (const b of bars) {
+      if (!b.free) continue;
+      const last = freeRuns[freeRuns.length - 1];
+      if (last && Math.abs(last.end - b.t0) < 1e-6) last.end = b.t1; else freeRuns.push({ start: b.t0, end: b.t1 });
+    }
+
+    // --- breakdown (loop if there is one, else the whole song), free-time left out
+    const counts = { on: 0, ahead: 0, behind: 0, off: 0 };
+    let sum = 0; let nMatched = 0; let nearAll = 0; let regAll = 0; let ioiAll = 0;
+    for (const x of hits) {
+      if (x.s < GROOVE_MIN_STRENGTH || freeAt(x.t)) continue;
+      if (inLoop && (x.t < l.start || x.t >= l.end)) continue;
+      counts[x.cls]++;
+      if (x.d != null) { sum += x.d; nMatched++; if (Math.abs(x.d) <= FREE_ALIGN_MS) nearAll++; }
+    }
+    for (const b of bars) {
+      if (b.free || (inLoop && (b.t1 <= l.start || b.t0 >= l.end))) continue;
+      regAll += b.ioiFit * Math.max(0, b.n - 1); ioiAll += Math.max(0, b.n - 1);
+    }
+    const graded = counts.on + counts.ahead + counts.behind;
+    const pct = (n) => (graded ? Math.round((n / graded) * 100) : 0);
+    const total = graded + counts.off;
+    const result = {
+      hits, bars, freeRuns, inLoop,
+      stats: {
+        graded, off: counts.off, on: pct(counts.on), ahead: pct(counts.ahead), behind: pct(counts.behind),
+        mean: nMatched ? sum / nMatched : 0,
+        // Hits keep a steady rhythm (regular gaps) but don't sit on the grid: the click is in the wrong place.
+        phaseSuspect: total >= 16 && nearAll / total < 0.35 && ioiAll >= 8 && regAll / ioiAll > 0.6,
+      },
+    };
+    grooveMemo = { key, result };
+    return result;
+  }
+
+  function drawGroove(c, lh, pps) {
+    const cfg = grooveCfg();
+    if (!cfg.show) return;
+    const r = analyseGroove();
+    if (!r) return;
+    const lane = STEMS.indexOf(cfg.source);
+    const top = RULER + lane * lh;
+    const { w } = cv;
+    // free-time sections: hatched over every lane, labelled once
+    for (const f of r.freeRuns) {
+      const x0 = f.start * pps; const x1 = Math.min(w, f.end * pps);
+      c.save();
+      c.beginPath(); c.rect(x0, RULER, x1 - x0, cv.h - RULER); c.clip();
+      c.globalAlpha = 0.07; c.fillStyle = GROOVE.off.color; c.fillRect(x0, RULER, x1 - x0, cv.h - RULER);
+      c.globalAlpha = 0.18; c.strokeStyle = GROOVE.off.color; c.lineWidth = 1;
+      c.beginPath();
+      for (let x = x0 - cv.h; x < x1; x += 7) { c.moveTo(x, cv.h); c.lineTo(x + cv.h - RULER, RULER); }
+      c.stroke();
+      c.restore();
+      if (x1 - x0 > 52) {
+        c.globalAlpha = 0.9; c.fillStyle = GROOVE.off.color;
+        c.font = `700 9.5px ${cssVar("--font")}`;
+        c.fillText("FREE TIME", x0 + 5, top + lh - 9);
+        c.globalAlpha = 1;
+      }
+    }
+    // per-bar groove strip just under the ruler
+    for (const b of r.bars) {
+      if (!b.cls || b.free) continue;
+      c.globalAlpha = 0.9;
+      c.fillStyle = GROOVE[b.cls].color;
+      c.fillRect(b.t0 * pps + 0.5, RULER, Math.max(1, (b.t1 - b.t0) * pps - 1), 4);
+    }
+    // each hit: a tick from the top of the source lane, height = how hard it was hit
+    for (const x of r.hits) {
+      const px = x.t * pps;
+      if (px < 0 || px > w) continue;
+      c.globalAlpha = x.s < GROOVE_MIN_STRENGTH ? 0.25 : 0.95;
+      c.fillStyle = GROOVE[x.cls].color;
+      c.fillRect(Math.round(px), top + 6, 1.5, 4 + 16 * Math.min(1, x.s));
+    }
+    c.globalAlpha = 1;
+  }
+
+  // ------------------------------------------------------------------ groove badge + popover
+  const grooveBtn = $("#groove-btn");
+  function grooveBar(stats) {
+    return h("span", { class: "groove-bar", "aria-hidden": "true" },
+      ["ahead", "on", "behind"].map((k) => h("i", { style: `width:${stats[k]}%;background:${GROOVE[k].color}` })));
+  }
+  function renderGroove() {
+    if (!current) return;
+    const g = beatGrid(true);
+    const loading = onsetCache[`${current.id}:${grooveCfg().source}`] instanceof Promise;
+    const r = g ? analyseGroove() : null;
+    grooveBtn.classList.toggle("dim", !grooveCfg().show);
+    if (!g) { grooveBtn.replaceChildren(h("span", { class: "groove-label", text: "Groove" }), h("small", { text: "set the tempo" })); return; }
+    if (!r) { grooveBtn.replaceChildren(h("span", { class: "groove-label", text: "Groove" }), h("small", { text: loading ? "measuring…" : "" })); return; }
+    const s = r.stats;
+    if (!s.graded) { grooveBtn.replaceChildren(h("span", { class: "groove-label", text: "Groove" }), h("small", { text: "no hits" })); return; }
+    grooveBtn.replaceChildren(grooveBar(s),
+      h("small", {}, h("b", { style: `color:${GROOVE.on.color}`, text: `${s.on}%` }), " on · ",
+        h("b", { style: `color:${GROOVE.behind.color}`, text: `${s.behind}%` }), " behind · ",
+        h("b", { style: `color:${GROOVE.ahead.color}`, text: `${s.ahead}%` }), " ahead"));
+    grooveBtn.title = `Groove timing of the ${grooveCfg().source}${r.inLoop ? " in the loop" : ""} against the click (G shows/hides it on the tracks)`;
+  }
+  function setGroove(change) {
+    current.mix.groove = { ...grooveCfg(), ...change };
+    grooveMemo.key = "";
+    saveMix();
+    loadOnsets();
+    staticDirty = true;
+    draw();
+    renderGroove();
+  }
+  function groovePopover(anchor) {
+    if (!beatGrid(true)) { notify("Set the tempo first: the groove is measured against the click."); return; }
+    const cfg = grooveCfg();
+    const r = analyseGroove();
+    const s = r && r.stats;
+    const seg = (items, isOn, onPick) => h("div", { class: "segmented pop-seg", role: "radiogroup" },
+      items.map((it) => h("button", { type: "button", role: "radio", "aria-checked": String(isOn(it)),
+        onclick: () => { onPick(it); groovePopover(anchor); } }, it.label)));
+    const src = cfg.source === "bass" ? "bass" : "drums";
+    const mean = s ? Math.round(s.mean * 10) / 10 : 0;
+    const feel = !s || !s.graded ? "" : Math.abs(mean) < 2 ? `On average the ${src} sit right on the click.`
+      : `On average the ${src} sit ${Math.abs(mean)} ms ${mean > 0 ? "behind" : "ahead of"} the click.`;
+    const legend = h("div", { class: "groove-legend" }, ["on", "behind", "ahead", "off"].map((k) =>
+      h("div", {}, h("i", { style: `background:${GROOVE[k].color}` }), h("span", {
+        text: k === "on" ? `On the beat (within ±${cfg.tol} ms)` : k === "behind" ? `Behind, laid back (more than ${cfg.tol} ms late)`
+          : k === "ahead" ? `Ahead, pushed (more than ${cfg.tol} ms early)` : `Off the grid (between ${grooveDiv(beatGrid(true)) === 3 ? "triplets" : "16ths"}, e.g. swing or flams)` }),
+      s && k !== "off" ? h("b", { text: `${s[k]}%` }) : null)));
+    openPopover(anchor,
+      h("div", { class: "pop-title", text: "Groove timing" }),
+      h("p", { class: "ex-note", text: `How each ${src === "drums" ? "drum hit" : "bass note"} lines up with the click${r && r.inLoop ? " (in the loop)" : ""}. Change the click's sync or set it by ear and this updates live.` }),
+      s && s.graded ? h("div", { class: "groove-big" }, grooveBar(s)) : null,
+      legend,
+      feel ? h("p", { class: "groove-feel", text: feel }) : null,
+      r && r.freeRuns.length ? h("p", { class: "ex-note", text: `${r.freeRuns.length} free-time section${r.freeRuns.length > 1 ? "s" : ""} (no steady pulse) shaded grey and left out of the numbers.` }) : null,
+      s && s.phaseSuspect ? h("p", { class: "groove-warn", text: "The playing is steady but mostly misses the grid: the click is probably out of phase. Try Sync to the music in the metronome menu, or Set by ear." }) : null,
+      h("div", { class: "pop-sub", text: "Grid" }),
+      seg([{ id: "auto", label: `Auto (${grooveDiv(beatGrid(true)) === 3 ? "triplets" : "16ths"})` }, { id: "16", label: "16ths" }, { id: "3", label: "Triplets" }],
+        (x) => x.id === cfg.grid, (x) => setGroove({ grid: x.id })),
+      h("div", { class: "pop-sub", text: "On-the-beat window" }),
+      seg(GROOVE_TOLS.map((t) => ({ id: t, label: `±${t} ms` })), (x) => x.id === cfg.tol, (x) => setGroove({ tol: x.id })),
+      h("label", { class: "ex-check groove-show" },
+        h("input", { type: "checkbox", checked: cfg.show ? "" : null, onchange: (e) => { setGroove({ show: e.target.checked }); } }),
+        h("span", { text: "Show the colours on the tracks (G)" })));
+  }
+  grooveBtn.addEventListener("click", () => groovePopover(grooveBtn));
+
   // ================================================================== canvas
   const cv = { ctx: els.canvas.getContext("2d"), w: 0, h: 0, dpr: 1, layer: document.createElement("canvas"), hoverX: null };
   let staticDirty = true;
@@ -1562,11 +1847,19 @@
       c.fill();
       c.globalAlpha = 1;
     });
+    drawGroove(c, lh, pps);
     staticDirty = false;
   }
 
+  let lastGrooveKey = null;
   function draw() {
     if (!current || !cv.w || els.session.hidden) return;
+    const gk = grooveKey();
+    if (gk !== lastGrooveKey) {   // the grid moved (sync, nudge, set by ear, loop...): recolour
+      lastGrooveKey = gk;
+      staticDirty = true;
+      renderGroove();
+    }
     if (staticDirty) drawStatic();
     const c = cv.ctx;
     const col = colors();
@@ -1711,6 +2004,9 @@
       if (e.shiftKey) toggleMute(stem); else toggleSolo(stem, e.altKey);
     } else if (e.key === "l" || e.key === "L") {
       toggleLoop();
+    } else if ((e.key === "g" || e.key === "G") && !e.shiftKey) {
+      e.preventDefault();
+      setGroove({ show: !grooveCfg().show });
     } else if (e.key === "c" || e.key === "C") {
       toggleClick();
     } else if (e.key === "t" || e.key === "T") {
