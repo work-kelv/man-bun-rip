@@ -519,7 +519,7 @@ def _find_python_for_update() -> str:
     if not getattr(sys, "frozen", False):
         return sys.executable
     # Inside the .app, sys.executable is the app itself; use a system Python 3.10+.
-    for name in ("python3.13", "python3.12", "python3.11", "python3.10", "python3"):
+    for name in ("python3.13", "python3.12", "python3.11", "python3.10", "python3", "python", "py"):
         exe = shutil.which(name) or (f"/opt/homebrew/bin/{name}" if Path(f"/opt/homebrew/bin/{name}").exists() else None) \
             or (f"/usr/local/bin/{name}" if Path(f"/usr/local/bin/{name}").exists() else None)
         if not exe:
@@ -531,8 +531,8 @@ def _find_python_for_update() -> str:
                 return exe
         except (subprocess.SubprocessError, OSError):
             continue
-    raise UserFacingError("Updating needs Python 3.10+ installed (python.org or Homebrew). "
-                          "Alternatively, rebuild the app with build_mac.sh.")
+    raise UserFacingError("Updating needs Python 3.10+ installed (from python.org). "
+                          "Or download the latest Man Bun Rip, which includes a newer yt-dlp.")
 
 
 def update_ytdlp() -> dict[str, Any]:

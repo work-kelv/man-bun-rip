@@ -8,3 +8,4 @@ bin/*
 !bin/.gitkeep
 .DS_Store
 Gemini_Generated_Image_*.jpg
+.venv*/

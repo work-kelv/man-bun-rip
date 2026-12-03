@@ -1,22 +1,26 @@
-name: Build macOS app
+name: Build apps
 
 on:
   push:
-    tags: ["v*"]        # pushing a tag like v1.0.0 builds and publishes a release
-  workflow_dispatch:     # manual run: build + test only, zips kept as workflow artifacts
+    tags: ["v*"]        # pushing a tag like v1.2.0 builds everything and publishes a release
+  workflow_dispatch:     # manual run: build + test only, files kept as workflow artifacts
 
 permissions:
   contents: write
 
 jobs:
-  build-macos:
-    runs-on: macos-latest   # Apple Silicon (arm64)
-    timeout-minutes: 70
-    env:
-      BASIC_APP: "dist/Man Bun Rip.app"
-      BASIC_ZIP: "Man-Bun-Rip-macOS-AppleSilicon.zip"
-      ADV_APP: "dist/Man Bun Rip Advanced.app"
-      ADV_ZIP: "Man-Bun-Rip-Advanced-macOS-AppleSilicon.zip"
+  # ------------------------------------------------------------------ macOS (Apple Silicon + Intel)
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest      # Apple Silicon: Stem Studio on MLX
+            arch: AppleSilicon
+          - runner: macos-15-intel    # Intel: Stem Studio on PyTorch (CPU)
+            arch: Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -24,96 +28,97 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Smoke-test helper
-        run: |
-          cat > "$RUNNER_TEMP/smoke.sh" <<'EOF'
-          # usage: smoke.sh "<path to .app>" <expected edition>
-          set -euo pipefail
-          APP="$1"; NAME="$(basename "$APP" .app)"
-          "$APP/Contents/MacOS/$NAME" --server > server.log 2>&1 &
-          PID=$!
-          trap 'kill $PID 2>/dev/null || true' EXIT
-          URL=""
-          for i in $(seq 1 60); do
-            URL=$(grep -o 'http://127.0.0.1:[0-9]*/' server.log | head -n1 || true)
-            [ -n "$URL" ] && break
-            sleep 1
-          done
-          cat server.log
-          [ -n "$URL" ] || { echo "App did not start"; exit 1; }
-          curl -fsS "${URL}api/health" | tee health.json; echo
-          grep -q '"ffmpeg": *"/' health.json || { echo "Bundled ffmpeg missing"; exit 1; }
-          grep -q "\"edition\": *\"$2\"" health.json || { echo "Wrong edition"; exit 1; }
-          curl -fsS "${URL}api/search?q=vulfpeck%20dean%20town" | head -c 300; echo
-          curl -fsS -o /dev/null "${URL}static/img/bassist-cutout.png"
-          curl -fsS "${URL}api/studio/status"; echo
-          EOF
-
-      # ---------------------------------------------------------------- Man Bun Rip (downloader only)
       - name: Build Man Bun Rip
         run: EDITION=basic PYTHON=python ./build_mac.sh
 
-      - name: Smoke-test Man Bun Rip
-        run: bash "$RUNNER_TEMP/smoke.sh" "$BASIC_APP" basic
+      - name: Test Man Bun Rip
+        run: bash .github/scripts/smoke.sh "dist/Man Bun Rip.app/Contents/MacOS/Man Bun Rip" basic
 
       - name: Zip Man Bun Rip (keeps the signature intact)
-        run: ditto -c -k --sequesterRsrc --keepParent "$BASIC_APP" "$BASIC_ZIP"
+        run: ditto -c -k --sequesterRsrc --keepParent "dist/Man Bun Rip.app" "Man-Bun-Rip-macOS-${{ matrix.arch }}.zip"
 
-      # ---------------------------------------------------------------- Man Bun Rip Advanced (+ Stem Studio)
       - name: Build Man Bun Rip Advanced
         run: EDITION=advanced PYTHON=python ./build_mac.sh
 
-      - name: Smoke-test Man Bun Rip Advanced
-        run: bash "$RUNNER_TEMP/smoke.sh" "$ADV_APP" advanced
-
-      - name: Smoke-test Stem Studio (informational)
-        # GitHub's Mac runners are VMs and Metal may be unavailable, so this never blocks a release.
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          BIN="$ADV_APP/Contents/MacOS/Man Bun Rip Advanced"
-          bin/ffmpeg -v error -f lavfi -i "sine=frequency=110:duration=20" -ac 2 -ar 44100 "$RUNNER_TEMP/test.wav"
-          "$BIN" --server > studio.log 2>&1 &
-          PID=$!
-          for i in $(seq 1 60); do
-            URL=$(grep -o 'http://127.0.0.1:[0-9]*/' studio.log | head -n1 || true)
-            [ -n "$URL" ] && break
-            sleep 1
-          done
-          curl -fsS "${URL}api/studio/status"; echo
-          ID=$(curl -fsS -X POST "${URL}api/stems" -H "Content-Type: application/json" \
-            -d "{\"path\": \"$RUNNER_TEMP/test.wav\", \"title\": \"CI test\"}" \
-            | python -c "import json,sys; print(json.load(sys.stdin)['id'])")
-          STATUS=queued
-          for i in $(seq 1 120); do
-            STATUS=$(curl -fsS "${URL}api/stems/$ID" | python -c "import json,sys; print(json.load(sys.stdin)['status'])")
-            if [ "$STATUS" = done ] || [ "$STATUS" = error ]; then break; fi
-            sleep 5
-          done
-          curl -fsS "${URL}api/stems/$ID" | head -c 800; echo
-          tail -n 40 "$HOME/Library/Application Support/Man Bun Rip/Stem Studio/$ID/worker.log" || true
-          echo "--- app log"; cat studio.log
-          kill $PID
-          [ "$STATUS" = done ]
+      - name: Test Man Bun Rip Advanced (includes a real stem split)
+        run: bash .github/scripts/smoke.sh "dist/Man Bun Rip Advanced.app/Contents/MacOS/Man Bun Rip Advanced" advanced
 
       - name: Zip Man Bun Rip Advanced
-        run: ditto -c -k --sequesterRsrc --keepParent "$ADV_APP" "$ADV_ZIP"
+        run: ditto -c -k --sequesterRsrc --keepParent "dist/Man Bun Rip Advanced.app" "Man-Bun-Rip-Advanced-macOS-${{ matrix.arch }}.zip"
 
-      - name: Sizes
-        run: ls -lh "$BASIC_ZIP" "$ADV_ZIP"
+      - run: ls -lh *.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: man-bun-rip-macos
-          path: |
-            ${{ env.BASIC_ZIP }}
-            ${{ env.ADV_ZIP }}
+          name: macos-${{ matrix.arch }}
+          path: "*.zip"
+
+  # ------------------------------------------------------------------ Windows
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF" == refs/tags/* ]] || V="0.0.0"
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Build Man Bun Rip
+        shell: pwsh
+        run: .\build_win.ps1 -Edition basic -Version $env:VERSION
+
+      - name: Test Man Bun Rip
+        shell: bash
+        run: bash .github/scripts/smoke.sh "dist/Man Bun Rip/Man Bun Rip.exe" basic
+
+      - name: Build Man Bun Rip Advanced
+        shell: pwsh
+        run: .\build_win.ps1 -Edition advanced -Version $env:VERSION
+
+      - name: Test Man Bun Rip Advanced (includes a real stem split)
+        shell: bash
+        run: bash .github/scripts/smoke.sh "dist/Man Bun Rip Advanced/Man Bun Rip Advanced.exe" advanced
+
+      - shell: bash
+        run: ls -lh dist/*.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*-Setup.exe
+
+  # ------------------------------------------------------------------ release (tags only)
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - run: ls -lh out
 
       - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$BASIC_ZIP" "$ADV_ZIP" \
+          gh release create "$GITHUB_REF_NAME" out/* \
             --title "Man Bun Rip $GITHUB_REF_NAME" \
             --notes-file .github/release-notes.md

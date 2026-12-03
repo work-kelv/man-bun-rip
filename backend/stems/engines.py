@@ -46,9 +46,9 @@ def detect() -> str | None:
 def unavailable_reason() -> str:
     if _apple_silicon():
         return "The stem splitter (demucs-mlx) isn't installed in this copy of Man Bun Rip."
-    if sys.platform == "darwin":
-        return "Stem splitting needs a Mac with an Apple chip (M1 or newer)."
-    return "Install PyTorch and demucs to split stems on this computer (see README, 'Stem Studio on Windows')."
+    if getattr(sys, "frozen", False):
+        return "Stem Studio is in Man Bun Rip Advanced."
+    return "Install PyTorch and demucs to split stems on this computer: pip install -r requirements-torch.txt"
 
 
 def model_ready(engine: str | None) -> bool:
@@ -108,7 +108,7 @@ class TorchEngine:
         self.model.eval()
         if torch.cuda.is_available():
             self.device = "cuda"
-        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        elif _apple_silicon() and getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
             self.device = "mps"
         else:
             self.device = "cpu"

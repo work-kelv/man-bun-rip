@@ -25,9 +25,9 @@ case "$ARCH" in
     DEFAULT_FFPROBE="https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip"
     DENO_TRIPLE="aarch64-apple-darwin" ;;
   x86_64)
-    # Static Intel builds are becoming scarce; this mirror may 404. If so, pass FFMPEG_SRC/FFPROBE_SRC.
-    DEFAULT_FFMPEG="https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip"
-    DEFAULT_FFPROBE="https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip"
+    # Static Intel builds from evermeet.cx (if this ever fails, pass FFMPEG_SRC/FFPROBE_SRC).
+    DEFAULT_FFMPEG="https://evermeet.cx/ffmpeg/getrelease/zip"
+    DEFAULT_FFPROBE="https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"
     DENO_TRIPLE="x86_64-apple-darwin" ;;
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac

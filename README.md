@@ -1,6 +1,6 @@
 # Man Bun Rip
 
-A macOS desktop app for bass practice: search YouTube and download tracks as MP3, WAV, M4A or video, optionally slowed down without changing the pitch. **Stem Studio** then splits any song into bass, drums, vocals and everything else, so you can mute the bass and play along, loop a section, change the key and export your own practice track. Everything happens in the app window. You never need the Terminal once the app is built.
+A desktop app for bass practice on Mac (Apple chip or Intel) and Windows: search YouTube and download tracks as MP3, WAV, M4A or video, optionally slowed down without changing the pitch. **Stem Studio** then splits any song into bass, drums, vocals and everything else, so you can mute the bass and play along, loop a section, change the key and export your own practice track. Everything happens in the app window. You never need the Terminal once the app is built.
 
 **[Download and install guide](INSTALL.md)** (for players: no Terminal needed). Two versions: **Man Bun Rip** (find and download) and **Man Bun Rip Advanced** (adds Stem Studio).
 
@@ -99,9 +99,24 @@ Then install it:
 cp -R "dist/Man Bun Rip.app" /Applications/
 ```
 
+### Windows
+
+On Windows 10/11 with [Python 3.11+](https://www.python.org/downloads/windows/) and, for the installer, [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+.uild_win.ps1                  # dist\Man-Bun-Rip-Advanced-Windows-Setup.exe (Stem Studio on PyTorch, CPU)
+.uild_win.ps1 -Edition basic   # dist\Man-Bun-Rip-Windows-Setup.exe
+```
+
+It fetches ffmpeg/ffprobe ([BtbN builds](https://github.com/BtbN/FFmpeg-Builds)) and deno into `bin\`, builds `dist\<name>\<name>.exe` with PyInstaller, then the per-user installer from `installer\windows.iss`.
+
+### Releases
+
+Pushing a tag like `v1.2.0` runs [.github/workflows/release.yml](.github/workflows/release.yml): it builds both editions on Apple Silicon, Intel (macOS) and Windows, runs each app (Advanced ones split a test song), and publishes all six files as a GitHub release.
+
 ### Intel Macs
 
-The script detects your architecture. Static **Intel** ffmpeg builds are getting hard to find, so if the default download fails, point the script at any static x86_64 build (a zip URL or a local file):
+The script detects your architecture. On Intel, Advanced uses PyTorch 2.2.2 (its last Intel Mac release) on the CPU instead of MLX, and ffmpeg comes from [evermeet.cx](https://evermeet.cx/ffmpeg/). If that download fails, point the script at any static x86_64 build (a zip URL or a local file):
 
 ```bash
 FFMPEG_SRC=/path/to/ffmpeg FFPROBE_SRC=/path/to/ffprobe ./setup_bins.sh --force

@@ -10,10 +10,17 @@ then opens it inside a native window via pywebview.
 from __future__ import annotations
 
 import multiprocessing
+import os
 import socket
 import sys
 import threading
 import time
+
+# A windowed Windows app has no console: print() and logging would fail on a missing stdout/stderr.
+# (When a parent passes pipes, e.g. to a split worker, they're real and kept.)
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w", encoding="utf-8"))
 
 if __name__ == "__main__":
     # In the built app, helper processes that libraries start (multiprocessing's resource tracker,

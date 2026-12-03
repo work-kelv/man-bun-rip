@@ -1,17 +1,23 @@
 ## Download
 
-There are two versions. Pick one from the **Assets** list below:
+There are two versions of the app, each for Mac (Apple chip), Mac (Intel) and Windows:
 
-| Download | What it does | Size |
+- **Man Bun Rip**: find songs, download them, slow them down. Small download.
+- **Man Bun Rip Advanced**: everything above, plus **Stem Studio**. It splits a song into bass, drums, vocals and the rest, and adds loops, key change, a metronome and export.
+
+Not sure which? Get **Advanced**.
+
+| Your computer | Man Bun Rip | Man Bun Rip Advanced |
 |---|---|---|
-| **Man-Bun-Rip-macOS-AppleSilicon.zip** | **Man Bun Rip**: find songs, download them, slow them down. The same app as before. | Small |
-| **Man-Bun-Rip-Advanced-macOS-AppleSilicon.zip** | **Man Bun Rip Advanced**: everything above, plus **Stem Studio** (split a song into bass, drums, vocals and the rest; loop, change key, metronome, export). | Larger |
+| **Mac with an Apple chip** (M1, M2, M3, M4…) | Man-Bun-Rip-macOS-AppleSilicon.zip | Man-Bun-Rip-Advanced-macOS-AppleSilicon.zip |
+| **Mac with an Intel chip** | Man-Bun-Rip-macOS-Intel.zip | Man-Bun-Rip-Advanced-macOS-Intel.zip |
+| **Windows 10 or 11** (64-bit) | Man-Bun-Rip-Windows-Setup.exe | Man-Bun-Rip-Advanced-Windows-Setup.exe |
 
-Not sure? Get **Advanced**. You can install both; they share the same settings and save to the same place.
+To check which Mac you have, open the Apple menu  → **About This Mac** and look at **Chip** (Apple M…) or **Processor** (Intel). On an Intel Mac, Stem Studio splits songs more slowly. Expect a few minutes per song.
 
-Both are for Macs with an Apple chip (M1, M2, M3, M4 or later). To check yours, open the Apple menu  → **About This Mac** and look at **Chip**.
+Full step-by-step guide: [INSTALL.md](https://github.com/work-kelv/man-bun-rip/blob/main/INSTALL.md)
 
-## Install
+## Install on a Mac
 
 1. Double-click the downloaded zip. **Man Bun Rip** (or **Man Bun Rip Advanced**) appears next to it.
 2. Drag it into your **Applications** folder.
@@ -20,6 +26,12 @@ Both are for Macs with an Apple chip (M1, M2, M3, M4 or later). To check yours, 
 5. When it asks whether Man Bun Rip may access your **Desktop**, click **Allow**. That's where your tracks are saved.
 
 You only need to do steps 3–5 once.
+
+## Install on Windows
+
+1. Double-click the downloaded **Setup.exe**.
+2. Windows may say *"Windows protected your PC"*, because the app isn't from a known publisher. Click **More info**, then **Run anyway**.
+3. Click through the installer. It installs for your user only, with no admin password needed, and adds Man Bun Rip to the Start menu.
 
 ## Using it
 

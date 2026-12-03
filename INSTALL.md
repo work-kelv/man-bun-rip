@@ -4,18 +4,26 @@ This guide is for players. You don't need the Terminal or any technical setup.
 
 ## 1. Pick a version
 
-Go to the **[latest release](https://github.com/work-kelv/man-bun-rip/releases/latest)** and download one of these from the **Assets** list:
+There are two versions:
 
-| Download | What it does |
-|---|---|
-| **Man-Bun-Rip-macOS-AppleSilicon.zip** | **Man Bun Rip**: find songs on YouTube, download them, and slow them down. Small download. |
-| **Man-Bun-Rip-Advanced-macOS-AppleSilicon.zip** | **Man Bun Rip Advanced**: everything above, plus **Stem Studio**. Stem Studio splits a song into bass, drums, vocals and the rest, so you can mute the bass and play along. It also does loops, key change and a metronome, and saves your own practice tracks. |
+- **Man Bun Rip**: find songs on YouTube, download them, and slow them down. Small download.
+- **Man Bun Rip Advanced**: everything above, plus **Stem Studio**. Stem Studio splits a song into bass, drums, vocals and the rest, so you can mute the bass and play along. It also does loops, key change and a metronome, and saves your own practice tracks.
 
 If you're not sure, get **Advanced**. You can install both. They share the same settings and save to the same folder.
 
-Both need a Mac with an Apple chip (M1, M2, M3, M4 or later). To check yours, open the Apple menu  → **About This Mac** and look at **Chip**.
+Go to the **[latest release](https://github.com/work-kelv/man-bun-rip/releases/latest)** and download the file for your computer from the **Assets** list:
+
+| Your computer | Man Bun Rip | Man Bun Rip Advanced |
+|---|---|---|
+| **Mac with an Apple chip** (M1, M2, M3, M4…) | Man-Bun-Rip-macOS-AppleSilicon.zip | Man-Bun-Rip-Advanced-macOS-AppleSilicon.zip |
+| **Mac with an Intel chip** | Man-Bun-Rip-macOS-Intel.zip | Man-Bun-Rip-Advanced-macOS-Intel.zip |
+| **Windows 10 or 11** (64-bit) | Man-Bun-Rip-Windows-Setup.exe | Man-Bun-Rip-Advanced-Windows-Setup.exe |
+
+**Which Mac do I have?** Open the Apple menu  → **About This Mac**. If it says **Chip: Apple M…**, you have an Apple chip. If it says **Processor: … Intel**, you have an Intel Mac. On Intel Macs and on Windows, Stem Studio splits songs more slowly than on an Apple chip. Expect a few minutes per song.
 
 ## 2. Install
+
+### On a Mac
 
 1. Double-click the downloaded zip. **Man Bun Rip** (or **Man Bun Rip Advanced**) appears next to it.
 2. Drag it into your **Applications** folder.
@@ -25,6 +33,12 @@ Both need a Mac with an Apple chip (M1, M2, M3, M4 or later). To check yours, op
 
 You only need to do steps 3–5 once.
 
+### On Windows
+
+1. Double-click the downloaded **Setup.exe**.
+2. Windows may say *"Windows protected your PC"*, because the app isn't from a known publisher. Click **More info**, then **Run anyway**.
+3. Click through the installer. It installs for your user only, with no admin password needed. Open the app from the **Start menu**, or from the desktop shortcut if you ticked that box.
+
 ## 3. Download a track
 
 ![Find & Download](docs/img/find.png)
@@ -32,7 +46,7 @@ You only need to do steps 3–5 once.
 1. Type a song name, or paste a YouTube link, and press **Search**.
 2. On the left, pick a format: **MP3** (the default), **WAV** for recording software, or **Video**.
 3. If you like, pick a **Practice speed**. 80% or 75% slows the song down without changing the pitch.
-4. Click **Download** on a song. When it's done, click **Show in Finder**.
+4. Click **Download** on a song. When it's done, click **Show in Finder** (on Windows: **Show in folder**).
 
 Files save to your **Desktop**. To choose another folder, click **Change…** at the bottom left.
 

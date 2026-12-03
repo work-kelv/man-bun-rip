@@ -32,6 +32,13 @@ fi
 source .venv/bin/activate
 python -m pip install --upgrade pip >/dev/null
 python -m pip install -r requirements.txt pyinstaller
+# Intel Macs can't run MLX: Advanced splits with PyTorch on the CPU instead. 2.2.2 is PyTorch's last
+# release for Intel Macs, and it needs numpy 1.x.
+INTEL=0
+[[ "$(uname -m)" == x86_64 ]] && INTEL=1
+if [[ $INTEL -eq 1 && "$EDITION" == advanced ]]; then
+  python -m pip install "torch==2.2.2" "torchaudio==2.2.2" "numpy<2" "demucs>=4.0.1"
+fi
 
 # 2. Bundled binaries ----------------------------------------------------------
 if [[ ! -x bin/ffmpeg || ! -x bin/ffprobe || ! -x bin/deno ]]; then
@@ -71,6 +78,8 @@ for pkg in mlx demucs_mlx mlx_audio_io mlx_spectro; do
 done
 if [[ "$EDITION" == basic ]]; then
   STEM_ARGS+=(--exclude-module torch --exclude-module torchaudio --exclude-module demucs)
+elif python -c "import demucs, torch" 2>/dev/null; then
+  STEM_ARGS+=(--collect-all demucs --collect-submodules torchaudio)
 fi
 echo "$EDITION" > build/EDITION
 
