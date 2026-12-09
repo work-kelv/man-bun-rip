@@ -166,7 +166,8 @@ def align_beats(drums_mono: np.ndarray, bpm: float, sr: int = TEMPO_SR) -> dict:
 
 # ------------------------------------------------------------------ key
 
-ONSET_VERSION = 1
+ONSET_VERSION = 2
+LOUD_HOP = 0.25   # seconds per loudness value
 
 
 def detect_onsets(mono: np.ndarray, sr: int = TEMPO_SR) -> dict:
@@ -179,7 +180,15 @@ def detect_onsets(mono: np.ndarray, sr: int = TEMPO_SR) -> dict:
     peak of the envelope at a musical tempo lag (0 = no steady pulse, 1 = perfectly periodic), and
     the window's attack level, so the app can tell a laid-back groove from a free-time section.
     """
-    empty = {"v": ONSET_VERSION, "times": [], "strength": [], "window": 4.0, "hop": 1.0, "clarity": [], "level": []}
+    # Loudness of the stem every 0.25 s, in dB below its loud parts (90th percentile), so the app
+    # can tell "the drums aren't playing here" (just bleed from other instruments) from quiet playing.
+    n = max(1, int(LOUD_HOP * sr))
+    frames = mono[: mono.size // n * n].reshape(-1, n) if mono.size >= n else mono.reshape(1, -1)
+    rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
+    ref_rms = float(np.percentile(rms, 90)) if rms.size else 0.0
+    loud = [int(round(v)) for v in np.maximum(-90.0, 20 * np.log10(np.maximum(rms, 1e-12) / ref_rms))] if ref_rms > 0 else []
+    empty = {"v": ONSET_VERSION, "times": [], "strength": [], "window": 4.0, "hop": 1.0, "clarity": [], "level": [],
+             "loud_hop": LOUD_HOP, "loud": loud}
     att = _attack_envelope(mono, sr)
     if att is None:
         return empty
@@ -230,7 +239,7 @@ def detect_onsets(mono: np.ndarray, sr: int = TEMPO_SR) -> dict:
 
     return {"v": ONSET_VERSION, "times": [round(float(t), 4) for t in onset_t],
             "strength": [round(float(s), 3) for s in strength],
-            "window": window, "hop": hop, "clarity": clarity, "level": level}
+            "window": window, "hop": hop, "clarity": clarity, "level": level, "loud_hop": LOUD_HOP, "loud": loud}
 
 
 def chroma_profile(pitched_mono: np.ndarray, sr: int = KEY_SR) -> np.ndarray:
@@ -307,3 +316,122 @@ def scaled_peaks(per_stem: dict[str, np.ndarray]) -> dict[str, list[float]]:
     """Shared scale across stems (quiet stems look quiet), square-root compressed for visibility."""
     top = max((float(p.max()) for p in per_stem.values() if p.size), default=0.0) or 1.0
     return {name: [round(float(v), 3) for v in np.sqrt(np.clip(p / top, 0, 1))] for name, p in per_stem.items()}
+
+
+# ------------------------------------------------------------------ tempo map (a click that follows the band)
+
+MAP_VERSION = 2        # bump when the method changes: older maps ask to be made again
+MAP_FPS = 200          # 5 ms frames for the beat search
+MAP_WIN, MAP_HOP = 5.0, 0.25   # seconds: how much drumming each local tempo reading looks at, and how often
+MAP_RANGE = (0.65, 1.55)       # local tempo can go from 0.65x to 1.55x the song's tempo (not double / half)
+MAP_STEP = 0.01                # tempo resolution: 1 %
+MAP_CHANGE_COST = 0.04         # per 1 % of tempo change, so the tempo only moves where the drums show it
+MAP_PRIOR = 0.3                # slight pull towards the song's tempo
+MAP_TIGHTNESS = 100.0          # how strongly each beat-to-beat gap is pulled towards the local tempo
+MAP_SMOOTH = 1                 # beats either side when smoothing (irons out the 5 ms frames, keeps changes)
+
+
+def _local_periods(env: np.ndarray, period: float, loud: list[float] | None, loud_hop: float):
+    """The tempo through the song: (window centres in s, beat length in frames).
+
+    Each window's autocorrelation scores every candidate beat length (plus half that score at twice the
+    length, so sparse half-time hits still vote for the beat), weighted by how loud the drums are there:
+    quiet drums and bleed don't get a say. A Viterbi path through the candidates then picks the tempo
+    curve, charging for every 1 % of change, so it holds steady unless the drums clearly change."""
+    n = env.size
+    states = period * np.exp(np.arange(np.log(MAP_RANGE[0]), np.log(MAP_RANGE[1]), MAP_STEP))
+    W, H = int(MAP_WIN * MAP_FPS), int(MAP_HOP * MAP_FPS)
+    starts = np.arange(0, max(1, n - W), H)
+    maxlag = int(2 * states[-1]) + 2
+    norm = np.arange(W, W - maxlag - 1, -1, dtype=float)
+    lag_axis = np.arange(maxlag + 1)
+    em = np.zeros((starts.size, states.size))
+    loud_arr = np.asarray(loud, float) if loud else None
+    for i, a in enumerate(starts):
+        seg = env[a:a + W]
+        if seg.size < W or not np.any(seg):
+            continue
+        x = seg - seg.mean()
+        f = np.fft.rfft(x, 2 * W)
+        r = np.fft.irfft(f * np.conj(f))[: maxlag + 1] / norm
+        if r[0] <= 0:
+            continue
+        r /= r[0]
+        e = np.maximum(np.interp(states, lag_axis, r) + 0.5 * np.interp(2 * states, lag_axis, r), 0.0)
+        if loud_arr is not None:
+            seg_l = loud_arr[int(a / MAP_FPS / loud_hop): int((a + W) / MAP_FPS / loud_hop)]
+            if seg_l.size:
+                db = 10 * np.log10(np.mean(10 ** (seg_l / 10)))
+                e *= np.clip((db + 24) / 12, 0.0, 1.0)
+        em[i] = e
+    k = np.arange(states.size)
+    trans = -MAP_CHANGE_COST * np.abs(k[:, None] - k[None, :])
+    prior = -MAP_PRIOR * np.abs(np.log(states / period))
+    score = em[0] + prior
+    back = np.zeros((starts.size, states.size), int)
+    for i in range(1, starts.size):
+        cand = score[:, None] + trans
+        back[i] = np.argmax(cand, axis=0)
+        score = cand[back[i], k] + em[i] + prior
+    path = [int(np.argmax(score))]
+    for i in range(starts.size - 1, 0, -1):
+        path.append(int(back[i][path[-1]]))
+    return (starts + W / 2) / MAP_FPS, states[np.array(path[::-1])]
+
+
+def tempo_map(times: list[float], strength: list[float], duration: float, bpm: float,
+              loud: list[float] | None = None, loud_hop: float = LOUD_HOP) -> list[float]:
+    """Beat times that follow the drums when the band speeds up, slows down or changes tempo.
+
+    Two passes: first the local tempo through the song (see _local_periods), then dynamic-programming
+    beat tracking (Ellis 2007) over the drum attacks, where each beat-to-beat gap is pulled towards that
+    local tempo. Every beat lands where the drums hit, but single early or late hits don't bend the tempo,
+    and where the drums stop the beat carries on at the last tempo."""
+    n = int(duration * MAP_FPS) + 1
+    period = 60.0 / bpm * MAP_FPS
+    if n < 4 * period:
+        return []
+    env = np.zeros(n)
+    idx = np.round(np.asarray(times, float) * MAP_FPS).astype(int)
+    ok = (idx >= 0) & (idx < n)
+    np.add.at(env, idx[ok], np.asarray(strength, float)[ok])
+    env = np.convolve(env, np.exp(-0.5 * (np.arange(-6, 7) / 2.0) ** 2), "same")  # ~10 ms either side
+    env /= env.std() or 1.0
+
+    centres, periods = _local_periods(env, period, loud, loud_hop)
+    local = np.interp(np.arange(n) / MAP_FPS, centres, periods)
+
+    lags = np.arange(int(0.75 * periods.min()), int(1.3 * periods.max()) + 2)
+    log_lags = np.log(lags)
+    score = env.copy()
+    back = np.full(n, -1)
+    for t in range(int(lags[0]), n):
+        prev = t - lags
+        m = prev >= 0
+        cand = score[prev[m]] - MAP_TIGHTNESS * (log_lags[m] - np.log(local[t])) ** 2
+        j = int(np.argmax(cand))
+        if cand[j] > 0:
+            score[t] += cand[j]
+            back[t] = prev[m][j]
+    tail = np.arange(max(0, n - int(local[-1]) - 1), n)
+    t = int(tail[np.argmax(score[tail])])
+    path = [t]
+    while back[t] >= 0:
+        t = int(back[t])
+        path.append(t)
+    beats = np.array(path[::-1], float) / MAP_FPS
+    if beats.size < 8:
+        return []
+
+    k = np.arange(beats.size, dtype=float)
+    out = np.empty_like(beats)
+    for i in range(beats.size):
+        s = slice(max(0, i - MAP_SMOOTH), min(beats.size, i + MAP_SMOOTH + 1))
+        slope, icept = np.polyfit(k[s], beats[s], 1)
+        out[i] = slope * i + icept
+    # Fill the start and the end at the edge tempo, so the map covers the whole song.
+    step0, step1 = out[1] - out[0], out[-1] - out[-2]
+    head = np.arange(-int(np.ceil(out[0] / step0)), 0) * step0 + out[0]
+    tail_n = int(np.ceil((duration - out[-1]) / step1)) + 1
+    tail_b = out[-1] + np.arange(1, tail_n + 1) * step1
+    return [round(float(b), 4) for b in np.concatenate([head, out, tail_b])]

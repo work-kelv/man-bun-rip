@@ -60,7 +60,7 @@ If downloads start failing, click **Update yt-dlp** at the top right, then quit 
 2. Drop a song onto the window, or click **Open audio file…**. You can also click **Split into stems** under any song you've downloaded.
 3. Wait while it splits the song into **Bass**, **Drums**, **Vocals** and **Everything else**. The first time, it also downloads what it needs (about 160 MB). Close other apps while it works.
 4. Press **Space** to play. Click **No bass** to play along, or **Bass only** to hear the part clearly.
-5. Click anywhere on the tracks to jump there. Drag across the tracks to loop a section.
+5. Click anywhere on the tracks to jump there. Or click the time at the bottom left (or press **J**), type a time like `1:23` or a bar like `b12`, and press **Enter**. Drag across the tracks to loop a section.
 6. Use **Key − / +** at the bottom to change the key, and **Speed** to slow it down. The **Master** fader at the top left turns everything up or down.
 7. Check the **Key** and **Tempo** at the top. If they're right, click **Correct**. If not, click **Change**. Click the **4/4** chip to change the time signature.
 
@@ -74,9 +74,13 @@ If downloads start failing, click **Update yt-dlp** at the top right, then quit 
 
 ![Set by ear](docs/img/set-by-ear.png)
 
+### When the band speeds up or slows down
+
+Live bands often drift, or play one section faster than the rest. Click **Tempo map** next to the time signature, then **Follow the band's tempo**. The app follows the drums through the song, and the click, the bars and the Groove lane follow the band instead of one fixed tempo. The ruler shows the tempo in purple wherever it changes, and the chip shows the range, for example *♩ 101–109*. Untick **Click follows the band** to go back to a steady click.
+
 ### Groove timing
 
-The **Groove** badge next to the metronome shows how tight the drums are against the click, for example *57% on · 13% behind · 30% ahead*. On the tracks, **green** marks hits on the beat, **amber** marks hits behind (laid back) and **cyan** marks hits ahead (pushed). Click the badge to change how strict "on the beat" is (±5, ±10 or ±20 ms). Press **G** to hide the colours. If you've made a loop, the numbers are for the loop only.
+The **Groove** badge next to the metronome shows how tight the drums are against the click, for example *57% on · 13% behind · 30% ahead*. The **Groove** lane above the tracks shows every drum hit as a dot: **green** on the beat, **amber** behind (laid back), **cyan** ahead (pushed). Dots above the middle line are early and dots below it are late. The dark line follows the band's average, so if it slopes, the band is drifting against the click. Click the badge (or the **±20 ms** button on the lane) to change how strict "on the beat" is, from ±5 ms (very tight) to ±40 ms. ±20 ms is the default. Press **G** to hide the lane. If you've made a loop, the numbers are for the loop only.
 
 The app remembers the click and your mix for each song.
 
@@ -94,6 +98,7 @@ Click **Export…** at the bottom right. Choose *What you hear* or *Separate fil
 | ← / → | back / forward 5 seconds (Shift: one bar) |
 | L | loop on / off |
 | C | click on / off |
-| G | groove colours on / off |
+| G | Groove lane on / off |
+| J | jump to a time or bar |
 | 1–4 | solo bass / drums / vocals / other |
 | Shift + 1–4 | mute bass / drums / vocals / other |

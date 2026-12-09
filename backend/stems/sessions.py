@@ -352,7 +352,7 @@ class SessionManager:
 
     def set_mix(self, session_id: str, mix: dict) -> None:
         """The editor's per-song state (faders, mutes, loop, key/speed, time signature, beat 1...)."""
-        if not isinstance(mix, dict) or len(json.dumps(mix)) > 20000:
+        if not isinstance(mix, dict) or len(json.dumps(mix)) > 200000:
             raise StudioError("Couldn't save the mix.")
         with self.meta_lock:
             data = self._read(session_id)
@@ -389,6 +389,19 @@ class SessionManager:
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, cache)
         return data
+
+    def tempo_map(self, session_id: str, bpm: float) -> dict:
+        """Beat times that follow the band's tempo, read from the drums (see analysis.tempo_map)."""
+        from . import analysis
+        if not 30 <= bpm <= 300:
+            raise StudioError("Set the tempo first.")
+        data = self._read(session_id)
+        onsets = self.onsets(session_id, "drums")
+        beats = analysis.tempo_map(onsets["times"], onsets["strength"], float(data.get("duration") or 0), bpm,
+                                   onsets.get("loud"), onsets.get("loud_hop", analysis.LOUD_HOP))
+        if not beats:
+            raise StudioError("Couldn't follow the drums in this song.")
+        return {"bpm": bpm, "beats": beats, "v": analysis.MAP_VERSION}
 
     def sync_beats(self, session_id: str) -> dict:
         """Confirm the current tempo (confirmed, else estimated) and line the beat grid up with the drums."""

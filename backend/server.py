@@ -400,6 +400,14 @@ def stems_onsets(session_id: str, stem: str = Query("drums")) -> dict:
         raise _studio_fail(exc) from exc
 
 
+@app.get("/api/stems/{session_id}/tempomap")
+def stems_tempomap(session_id: str, bpm: float = Query(...)) -> dict:
+    try:
+        return studio.tempo_map(session_id, bpm)
+    except StudioError as exc:
+        raise _studio_fail(exc) from exc
+
+
 @app.post("/api/stems/{session_id}/sync")
 def stems_sync(session_id: str) -> dict:
     try:

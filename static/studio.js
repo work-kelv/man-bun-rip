@@ -17,6 +17,7 @@
     { id: "drums", label: "Drums only", muted: ["bass", "vocals", "other"] },
   ];
   const RULER = 34;        // px, height of the time/bar ruler at the top of the canvas
+  const TEMPO_INK = "#8B5CF6";  // tempo-map labels on the ruler
   const LEAD = 0.06;       // s, how far ahead playback changes are scheduled so all stems switch together
   const FINISHED = ["done", "error", "cancelled"];
 
@@ -660,6 +661,12 @@
   ];
   const sigOf = (id) => TIME_SIGS.find((t) => t.id === id) || TIME_SIGS[2];
   const sigNow = () => sigOf(current && current.mix.timeSig);
+  /** The click's subdivision is part of each song (a shuffle wants triplets, the next song may not).
+   *  Songs that never set one start on plain beats (triplets in 6/8 and 12/8). */
+  const subNow = () => {
+    const n = current && current.mix.sub;
+    return [1, 2, 3, 4].includes(n) ? n : (sigNow().compound ? 3 : 1);
+  };
   const beatsPerBar = () => sigNow().beats;
   /** Accent choices that make sense for the current time signature. */
   function accentOptions() {
@@ -700,7 +707,7 @@
   // Settings saved by the app win over whatever the window's storage still has.
   const prefsReady = api("/api/prefs").then((p) => {
     if (p && p.metronome && typeof p.metronome === "object") {
-      for (const k of ["sound", "sub", "accent", "volume"]) if (k in p.metronome) metSettings[k] = p.metronome[k];
+      for (const k of ["sound", "accent", "volume"]) if (k in p.metronome) metSettings[k] = p.metronome[k];
       if (metro) metro.setVolume(metSettings.volume);
       if (current) renderClick();
     }
@@ -809,12 +816,11 @@
       const segs = (len && a < p.loop.end && a + span >= p.loop.end)
         ? [[a, p.loop.end, c0], [p.loop.start, p.loop.start + (a + span - p.loop.end), c0 + (p.loop.end - a) / rate]]
         : [[a, a + span, c0]];
-      const sub = metSettings.sub;
-      const step = g.beat / sub;
+      const sub = subNow();
       const bufs = this.buffers();
       for (const [s, e, cs] of segs) {
-        for (let k = Math.ceil((s - g.offset) / step - 1e-6); ; k++) {
-          const t = g.offset + k * step;
+        for (let k = Math.ceil(g.x(s) * sub - 1e-6); ; k++) {
+          const t = g.t(k / sub);
           if (t >= e) break;
           if (t < 0 || t > p.duration) continue;
           const when = cs + (t - s) / rate;
@@ -890,22 +896,76 @@
   const masterGain = () => (current.mix.master == null ? 1 : current.mix.master);
   const keyNow = () => (current.confirmed.key || (current.analysis.key && current.analysis.key.tonic ? current.analysis.key : null));
   const bpmNow = () => current.confirmed.tempo || (current.analysis.tempo && current.analysis.tempo.bpm) || null;
-  /** Beat grid from the confirmed tempo (or, with `estimated`, the estimate). `offset` is a downbeat. */
+  /**
+   * A beat grid. `x(t)` is the beat number at song time `t` (0 = a beat 1, fractional between beats) and
+   * `t(x)` the time of beat number `x`. `offset` is the first beat 1 of the song, `beat` / `bar` the
+   * (typical) lengths in seconds and `beatAt(t)` the length of the beat playing at `t`.
+   */
+  function evenGrid(beat, beats, offset) {
+    return { beat, beats, bar: beat * beats, offset, mapped: false, key: `${beat}|${beats}|${offset}`,
+      t: (x) => offset + x * beat, x: (t) => (t - offset) / beat, beatAt: () => beat };
+  }
+  /** A grid that follows a tempo map: `times` are beat times, `a` is the index of a beat 1. */
+  function mapGrid(times, a, beats, key) {
+    const B = times;
+    const n = B.length;
+    const x = (t) => {
+      if (t <= B[0]) return (t - B[0]) / (B[1] - B[0]) - a;
+      if (t >= B[n - 1]) return n - 1 + (t - B[n - 1]) / (B[n - 1] - B[n - 2]) - a;
+      let lo = 0; let hi = n - 1;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (B[m] <= t) lo = m; else hi = m; }
+      return lo + (t - B[lo]) / (B[lo + 1] - B[lo]) - a;
+    };
+    const t = (xx) => {
+      const i = xx + a;
+      if (i <= 0) return B[0] + i * (B[1] - B[0]);
+      if (i >= n - 1) return B[n - 1] + (i - n + 1) * (B[n - 1] - B[n - 2]);
+      const f = Math.floor(i);
+      return B[f] + (i - f) * (B[f + 1] - B[f]);
+    };
+    const beatAt = (tt) => { const xx = x(tt); return t(Math.floor(xx) + 1) - t(Math.floor(xx)); };
+    const gaps = []; for (let i = 1; i < n; i++) gaps.push(B[i] - B[i - 1]);
+    gaps.sort((p, q) => p - q);
+    const beat = gaps[gaps.length >> 1];
+    return { beat, beats, bar: beat * beats, offset: t(0), mapped: true, key, t, x, beatAt };
+  }
+  /** The song's tempo map (beat times that follow the band), when it's on and made for this tempo. */
+  const tmapNow = (bpm) => {
+    const m = current && current.mix.tmap;
+    return m && m.on && Array.isArray(m.beats) && m.beats.length >= 8 && (m.v || 1) >= TMAP_VERSION && bpm && Math.abs(m.bpm - bpm) < 0.05 ? m : null;
+  };
+  const TMAP_VERSION = 2;   // maps made by an older method ask to be made again
+  let mapGridMemo = { key: "", grid: null };
+  /** Beat grid from the confirmed tempo (or, with `estimated`, the estimate). */
   const beatGrid = (estimated = false) => {
     const beats = beatsPerBar();
     if (manual) {
       const beat = 60 / manual.bpm;
       const bar = beat * beats;
-      return { beat, beats, offset: (((manual.anchor + manual.nudge / 1000) % bar) + bar) % bar, bar };
+      return evenGrid(beat, beats, (((manual.anchor + manual.nudge / 1000) % bar) + bar) % bar);
     }
     const bpm = current.confirmed.tempo || (estimated ? bpmNow() : null);
     if (!bpm) return null;
     const beat = 60 / bpm;
     const c = current.confirmed;
     const aligned = c.tempo && c.offset != null ? c.offset : ((current.analysis.tempo && current.analysis.tempo.offset) || 0);
-    const phase = (((aligned + (c.nudge_ms || 0) / 1000) % beat) + beat) % beat;
+    const nudge = (c.nudge_ms || 0) / 1000;
+    const phase = (((aligned + nudge) % beat) + beat) % beat;
     const shift = (((current.mix.barShift || 0) % beats) + beats) % beats;
-    return { beat, beats, offset: phase + shift * beat, bar: beat * beats };
+    const even = evenGrid(beat, beats, phase + shift * beat);
+    const m = tmapNow(bpm);
+    if (!m) return even;
+    const key = `map|${m.made}|${beats}|${nudge}|${even.offset}`;
+    if (mapGridMemo.key === key) return mapGridMemo.grid;
+    // Beat 1 of the map: the mapped beat nearest the even grid's first beat 1, moved to the song's start.
+    const times = m.beats.map((v) => v / 1000 + nudge);
+    let d = 0;
+    for (let i = 1; i < times.length; i++) if (Math.abs(times[i] - even.offset) < Math.abs(times[d] - even.offset)) d = i;
+    let a = d % beats;
+    if (times[a] < -0.02) a += beats;
+    const grid = mapGrid(times, a, beats, key);
+    mapGridMemo = { key, grid };
+    return grid;
   };
 
   function showHome() {
@@ -1029,7 +1089,7 @@
       const solo = h("button", { type: "button", class: "ms ms-s", text: "S", title: `Solo ${STEM_LABELS[stem]} (${i + 1})`, "aria-label": `Solo ${STEM_LABELS[stem]}` });
       mute.addEventListener("click", () => toggleMute(stem));
       solo.addEventListener("click", (e) => toggleSolo(stem, e.altKey));
-      const head = h("div", { class: `lane-head lane-${stem}`, dataset: { stem }, style: `grid-row:${i + 2}` },
+      const head = h("div", { class: `lane-head lane-${stem}`, dataset: { stem }, style: `grid-row:${i + 3}` },
         h("div", { class: "lane-name" }, h("span", { class: "lane-swatch" }), h("span", { text: STEM_LABELS[stem] })),
         h("div", { class: "lane-ctrls" }, mute, solo, vol));
       els.tracks.insertBefore(head, els.canvas);
@@ -1105,6 +1165,10 @@
       h("span", { class: "fact-value", text: shown },
         bpm ? h("button", { type: "button", class: "fact-sig", text: sigNow().id, title: "Time signature",
           onclick: (e) => sigPopover(e.currentTarget) }) : null,
+        bpm ? h("button", { type: "button", class: `fact-sig fact-map${tmapNow(bpm) ? " on" : ""}`,
+          text: tmapNow(bpm) ? `♩ ${tmapRange(tmapNow(bpm))}` : "Tempo map",
+          title: tmapNow(bpm) ? "The click follows the band's tempo. Click to change." : "Make the click follow the band when they speed up or slow down",
+          onclick: (e) => tempoMapPopover(e.currentTarget) }) : null,
         bpm && speed !== 1 ? h("small", { text: ` → ${Math.round(bpm * speed)} at ${Math.round(speed * 100)}%` }) : null),
       h("span", { class: `fact-badge ${tempoConfirmed ? "ok" : ""}`, text: tempoConfirmed ? "✓ Confirmed" : (conf < 0.3 ? "Best guess" : "Estimated") }),
       !tempoConfirmed && bpm ? h("button", { type: "button", class: "fact-btn fact-yes", text: "Correct",
@@ -1114,14 +1178,92 @@
     els.rulerMode.textContent = manual ? "By ear" : beatGrid() ? "Bars" : "Time";
   }
 
+  // ------------------------------------------------------------------ tempo map (the click follows the band)
+  /** "103–109" (lowest–highest tempo over a bar), or one number when it barely moves. */
+  function tmapRange(m) {
+    const b = m.beats;
+    const per = [];
+    for (let i = 0; i + 4 < b.length; i += 2) per.push(240000 / (b[i + 4] - b[i]));
+    per.sort((p, q) => p - q);
+    const lo = Math.round(per[Math.floor(per.length * 0.03)]);
+    const hi = Math.round(per[Math.ceil(per.length * 0.97) - 1]);
+    return hi - lo >= 2 ? `${lo}–${hi}` : `${Math.round(per[per.length >> 1])}`;
+  }
+  function gridChanged() {
+    if (manual) manual.taps = [];
+    if (metro) metro.reset();
+    grooveMemo.key = "";
+    staticDirty = true;
+    renderFacts();
+    renderLoop();
+    renderGroove();
+    draw();
+  }
+  let tmapBusy = false;
+  async function makeTempoMap() {
+    if (!current || !bpmNow() || tmapBusy) return;
+    const id = current.id;
+    tmapBusy = true;
+    notify("Following the drums through the song…", "info");
+    try {
+      // The map starts from the song's tempo, so an estimate becomes the confirmed tempo (shows bars).
+      if (!current.confirmed.tempo) {
+        const { confirmed } = await api(`/api/stems/${id}/analysis`, {
+          method: "PATCH", body: JSON.stringify({ key: "keep", tempo: bpmNow() }) });
+        if (!current || current.id !== id) return;
+        applyConfirmed(confirmed);
+      }
+      const bpm = bpmNow();
+      const r = await api(`/api/stems/${id}/tempomap?bpm=${encodeURIComponent(bpm)}`);
+      if (!current || current.id !== id) return;
+      current.mix.tmap = { on: true, bpm, v: r.v || 1, made: Date.now(), beats: r.beats.map((t) => Math.round(t * 1000)) };
+      saveMix();
+      notify(`The click now follows the band (${tmapRange(current.mix.tmap)} BPM).`, "info");
+      gridChanged();
+    } catch (err) {
+      notify(err.message);
+    } finally {
+      tmapBusy = false;
+    }
+  }
+  function setTempoMapOn(on) {
+    if (!current.mix.tmap) return;
+    current.mix.tmap.on = on;
+    saveMix();
+    gridChanged();
+  }
+  function tempoMapPopover(anchor) {
+    const bpm = bpmNow();
+    const m = current.mix.tmap;
+    const usable = m && Array.isArray(m.beats) && m.beats.length >= 8;
+    const old = usable && (m.v || 1) < TMAP_VERSION;
+    const stale = usable && !old && Math.abs(m.bpm - bpm) >= 0.05;
+    const redo = () => { closePopover(); makeTempoMap(); };
+    openPopover(anchor,
+      h("div", { class: "pop-title", text: "Tempo map" }),
+      h("p", { class: "ex-note", text: "Bands speed up and slow down. A tempo map follows the drums through the song, so the click, the bars and the groove follow the band instead of one fixed tempo." }),
+      old ? h("p", { class: "groove-warn", text: "This map was made by an earlier version, which lost the beat when a song changed tempo or went half time. Make it again." }) : null,
+      usable && !stale && !old ? h("p", { class: "ex-note tmap-range" }, h("strong", { text: `${tmapRange(m)} BPM` }),
+        " in this song. The ruler shows the tempo in purple where it changes.") : null,
+      stale ? h("p", { class: "groove-warn", text: `You changed the tempo to ${Math.round(bpm * 10) / 10} BPM after making the map. Make it again for the new tempo.` }) : null,
+      usable && !stale && !old ? h("label", { class: "ex-check" },
+        h("input", { type: "checkbox", checked: m.on ? "" : null, onchange: (e) => setTempoMapOn(e.target.checked) }),
+        h("span", { text: "Click follows the band" })) : null,
+      h("div", { class: "pop-inline" },
+        h("button", { type: "button", class: "btn btn-primary btn-sm", text: usable ? "Make it again" : "Follow the band's tempo", onclick: redo }),
+        usable ? h("button", { type: "button", class: "btn btn-link btn-sm", text: "Remove",
+          onclick: () => { current.mix.tmap = null; saveMix(); closePopover(); gridChanged(); } }) : null),
+      h("p", { class: "ex-note", text: `Starts from ${Math.round(bpm * 10) / 10} BPM, so set the tempo first. Where the drums stop, the click keeps the last tempo. If bar 1 is wrong, change it in the click menu as usual.` }));
+  }
+
   // ------------------------------------------------------------------ time signature
   function setTimeSig(id) {
     const sig = sigOf(id);
     const was = sigNow();
     current.mix.timeSig = sig.id;
     current.mix.barShift = 0;
-    if (sig.compound && !was.compound) metSettings.sub = 3;
-    else if (!sig.compound && was.compound && metSettings.sub === 3) metSettings.sub = 1;
+    if (sig.compound && !was.compound) current.mix.sub = 3;
+    else if (!sig.compound && was.compound && subNow() === 3) current.mix.sub = 1;
     if (!accentOptions().some((a) => a.id === metSettings.accent)) metSettings.accent = "1";
     saveMetSettings();
     saveMix();
@@ -1351,6 +1493,54 @@
     player.seek(t);
     draw();
   }
+  /** "1:23", "1:23.5", "83" or "0:01:23" → seconds; "b12" / "bar 12" / "b12.3" → that bar (and beat). */
+  function parseJump(text) {
+    const v = text.trim().toLowerCase().replace(",", ".");
+    let m = /^(?:b|bar)\s*(\d+)(?:\.(\d+))?$/.exec(v);
+    if (m) {
+      const g = beatGrid(true);
+      if (!g) return { error: "Set the tempo first to jump to a bar." };
+      const beat = m[2] ? Number(m[2]) - 1 : 0;
+      if (beat >= g.beats) return { error: `There are only ${g.beats} beats in a bar.` };
+      return { t: g.t((Number(m[1]) - 1) * g.beats + beat) };
+    }
+    m = /^(?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d*)?)$/.exec(v);
+    if (!m) return { error: "Type a time like 1:23, or a bar like b12." };
+    const parts = [m[1], m[2], m[3]].filter((x) => x != null).map(Number);
+    const t = parts.reduce((acc, x) => acc * 60 + x, 0);
+    if (t > current.duration) return { error: `The song is only ${fmtTime(current.duration)} long.` };
+    return { t };
+  }
+  function startJump() {
+    if (!current || !player || $(".lcd-input")) return;
+    const input = h("input", { type: "text", class: "lcd-main lcd-input", value: fmtTime(player.position(), true),
+      "aria-label": "Jump to a time or bar", spellcheck: "false", autocomplete: "off" });
+    let done = false;
+    const finish = (go) => {
+      if (done) return;
+      if (go) {
+        const r = parseJump(input.value);
+        if (r.error) { notify(r.error, "info"); input.select(); return; }
+        notify("");
+        seekTo(clamp(r.t, 0, current.duration));
+      }
+      done = true;
+      input.remove();
+      els.pos.hidden = false;
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener("blur", () => finish(false));
+    els.pos.hidden = true;
+    els.pos.after(input);
+    input.focus();
+    input.select();
+  }
+  els.pos.addEventListener("click", startJump);
+  els.pos.title = "Jump to… type a time (1:23) or a bar (b12). Shortcut: J";
   els.play.addEventListener("click", togglePlay);
   els.startBtn.addEventListener("click", () => seekTo(hasLoop() && current.mix.loop.on ? current.mix.loop.start : 0));
   els.backBtn.addEventListener("click", () => player && seekTo(player.position() - 5));
@@ -1378,8 +1568,7 @@
   function snapTime(t, free) {
     const g = beatGrid();
     if (!g || free) return clamp(t, 0, current.duration);
-    const k = Math.round((t - g.offset) / g.beat);
-    return clamp(g.offset + k * g.beat, 0, current.duration);
+    return clamp(g.t(Math.round(g.x(t))), 0, current.duration);
   }
   function defaultLoopLength() {
     const g = beatGrid();
@@ -1387,7 +1576,7 @@
   }
   function barAt(t) {
     const g = beatGrid();
-    return g ? Math.floor((t - g.offset + 1e-6) / g.bar) + 1 : null;
+    return g ? Math.floor(g.x(t + 1e-6) / g.beats) + 1 : null;
   }
   function setLoop(loop, { seekIn = false } = {}) {
     current.mix.loop = loop;
@@ -1416,7 +1605,7 @@
     const g = beatGrid();
     let text = `${fmtTime(l.start, true)} – ${fmtTime(l.end, true)}`;
     if (g) {
-      const bars = (l.end - l.start) / g.bar;
+      const bars = (g.x(l.end) - g.x(l.start)) / g.beats;
       const whole = Math.abs(bars - Math.round(bars)) < 0.02;
       text += ` · bar ${barAt(l.start)}${whole ? `, ${Math.round(bars)} bar${Math.round(bars) === 1 ? "" : "s"}` : ""}`;
     }
@@ -1460,10 +1649,16 @@
     behind: { color: "#F59E0B", label: "Behind (laid back)" },
     off: { color: "#94A3B8", label: "Off the grid" },
   };
-  const GROOVE_TOLS = [5, 10, 20];
+  const GROOVE_TOL_MIN = 5, GROOVE_TOL_MAX = 40, GROOVE_TOL_STEP = 5;   // ms
   const GROOVE_MIN_STRENGTH = 0.15;   // ghost notes and bleed are drawn faintly but not counted
   const FREE_ALIGN_MS = 25;           // "near the grid" for the free-time test
-  const grooveCfg = () => ({ show: true, source: "drums", tol: 5, grid: "auto", ...(current.mix.groove || {}), source: "drums" });
+  const NO_DRUMS_DB = -24;            // a bar this far below the drums' loud parts: they aren't playing
+  const grooveCfg = () => {
+    const cfg = { show: true, source: "drums", tol: 20, grid: "auto", ...(current.mix.groove || {}), source: "drums" };
+    const t = Math.round(Number(cfg.tol) / 5) * 5;
+    cfg.tol = Number.isFinite(t) ? Math.min(40, Math.max(5, t)) : 20;
+    return cfg;
+  };
   const onsetCache = {};              // `${id}:${stem}` -> data | Promise
   let grooveMemo = { key: "", result: null };
 
@@ -1492,14 +1687,13 @@
     if (cfg.grid === "3") return 3;
     const data = onsetData();
     if (!data) return sigNow().compound ? 3 : 4;
-    const key = `${current.id}|${g.beat}|${g.offset}`;
+    const key = `${current.id}|${g.key}`;
     if (autoDivMemo.key === key) return autoDivMemo.div;
     const near = (div) => {
-      const step = g.beat / div;
       let n = 0;
       data.times.forEach((t, i) => {
         if (data.strength[i] < GROOVE_MIN_STRENGTH) return;
-        const dt = t - (g.offset + Math.round((t - g.offset) / step) * step);
+        const dt = t - g.t(Math.round(g.x(t) * div) / div);
         if (Math.abs(dt) <= FREE_ALIGN_MS / 1000 / 2) n++;
       });
       return n;
@@ -1521,7 +1715,7 @@
     const cfg = grooveCfg();
     const l = current.mix.loop;
     const inLoop = l.on && l.end - l.start > 0.05;
-    return [current.id, cfg.source, cfg.tol, cfg.grid, cfg.show, g.beat, g.offset, g.beats, grooveStep(g), inLoop ? `${l.start}-${l.end}` : "all"].join("|");
+    return [current.id, cfg.source, cfg.tol, cfg.grid, cfg.show, g.key, grooveStep(g), inLoop ? `${l.start}-${l.end}` : "all"].join("|");
   }
 
   /** Hits classified against the grid, per-bar summary, free-time runs and the breakdown. */
@@ -1532,25 +1726,25 @@
     const cfg = grooveCfg();
     const l = current.mix.loop;
     const inLoop = l.on && l.end - l.start > 0.05;
+    const div = grooveDiv(g);
     const step = grooveStep(g);
     const key = grooveKey();
     if (grooveMemo.key === key) return grooveMemo.result;
 
-    const maxMatch = Math.min(0.4 * step, 0.06);          // further than this from any 16th: not "a groove"
     const hits = data.times.map((t, i) => {
-      const k = Math.round((t - g.offset) / step);
-      const dt = t - (g.offset + k * step);
+      const dt = t - g.t(Math.round(g.x(t) * div) / div);
+      const maxMatch = Math.min(0.4 * g.beatAt(t) / div, 0.06);   // further than this from any 16th: not "a groove"
       const d = Math.abs(dt) <= maxMatch ? dt * 1000 : null;
       return { t, s: data.strength[i], d, cls: grooveClass(d, cfg.tol) };
     });
 
     // --- per bar: grid alignment, IOI regularity and pulse clarity -> free time?
     const bars = [];
-    const firstBar = Math.floor(-g.offset / g.bar);
+    const firstBar = Math.floor(g.x(0) / g.beats);
     let hi = 0;
-    for (let b = firstBar; g.offset + b * g.bar < current.duration; b++) {
-      const t0 = g.offset + b * g.bar;
-      const t1 = t0 + g.bar;
+    for (let b = firstBar; g.t(b * g.beats) < current.duration; b++) {
+      const t0 = g.t(b * g.beats);
+      const t1 = g.t((b + 1) * g.beats);
       while (hi < hits.length && hits[hi].t < t0) hi++;
       const strong = [];
       for (let j = hi; j < hits.length && hits[j].t < t1; j++) if (hits[j].s >= GROOVE_MIN_STRENGTH) strong.push(hits[j]);
@@ -1558,19 +1752,30 @@
       let iois = 0; let regular = 0;
       for (let j = 1; j < strong.length; j++) {
         const ioi = strong[j].t - strong[j - 1].t;
-        const n = Math.round(ioi / step);
+        const st = g.mapped ? (t1 - t0) / g.beats / div : step;
+        const n = Math.round(ioi / st);
         iois++;
-        if (n >= 1 && Math.abs(ioi - n * step) <= FREE_ALIGN_MS / 1000) regular++;
+        if (n >= 1 && Math.abs(ioi - n * st) <= FREE_ALIGN_MS / 1000) regular++;
       }
       const w0 = Math.max(0, Math.floor((t0 + t1) / 2 / data.hop - data.window / data.hop / 2));
-      const cl = data.clarity.slice(w0, w0 + Math.max(1, Math.round(g.bar / data.hop)));
+      const cl = data.clarity.slice(w0, w0 + Math.max(1, Math.round((t1 - t0) / data.hop)));
       const clarity = cl.length ? cl.reduce((a, v) => a + v, 0) / cl.length : 0;
       const matched = strong.filter((x) => x.d != null).map((x) => x.d).sort((a, z) => a - z);
       const median = matched.length ? matched[Math.floor(matched.length / 2)] : null;
       const align = strong.length ? near / strong.length : 1;
       const ioiFit = iois ? regular / iois : 1;
-      const free = strong.length >= 3 && align < 0.3 && (clarity < 0.3 || ioiFit < 0.4);
-      bars.push({ t0, t1, n: strong.length, median, cls: matched.length >= 2 ? grooveClass(median, cfg.tol) : null, align, ioiFit, clarity, free });
+      // How loud the drums are in this bar (mean power of the 0.25 s values), vs their loud parts.
+      let silent = false;
+      if (data.loud && data.loud.length) {
+        const a = Math.max(0, Math.floor(t0 / data.loud_hop));
+        const z = Math.min(data.loud.length, Math.max(a + 1, Math.ceil(t1 / data.loud_hop)));
+        let p = 0;
+        for (let j = a; j < z; j++) p += 10 ** (data.loud[j] / 10);
+        silent = z > a && 10 * Math.log10(p / (z - a)) < NO_DRUMS_DB;
+      }
+      const free = !silent && strong.length >= 3 && align < 0.3 && (clarity < 0.3 || ioiFit < 0.4);
+      bars.push({ t0, t1, n: strong.length, median, silent, free,
+        cls: !silent && matched.length >= 2 ? grooveClass(median, cfg.tol) : null, align, ioiFit, clarity });
     }
     // Free time only counts when it lasts 2 s or more (one odd fill isn't free time).
     for (let i = 0; i < bars.length;) {
@@ -1580,10 +1785,10 @@
       if (bars[j - 1].t1 - bars[i].t0 < 2) for (let k = i; k < j; k++) bars[k].free = false;
       i = j;
     }
-    const freeAt = (t) => {
-      const b = Math.floor((t - g.offset) / g.bar) - firstBar;
-      return b >= 0 && b < bars.length && bars[b].free;
-    };
+    const barAt = (t) => bars[Math.floor(g.x(t) / g.beats) - firstBar];
+    const freeAt = (t) => { const b = barAt(t); return !!b && b.free; };
+    // Hits where the drums aren't playing are bleed from other instruments, not drumming.
+    for (const x of hits) { const b = barAt(x.t); x.quiet = !!b && b.silent; }
     const freeRuns = [];
     for (const b of bars) {
       if (!b.free) continue;
@@ -1595,13 +1800,13 @@
     const counts = { on: 0, ahead: 0, behind: 0, off: 0 };
     let sum = 0; let nMatched = 0; let nearAll = 0; let regAll = 0; let ioiAll = 0;
     for (const x of hits) {
-      if (x.s < GROOVE_MIN_STRENGTH || freeAt(x.t)) continue;
+      if (x.s < GROOVE_MIN_STRENGTH || x.quiet || freeAt(x.t)) continue;
       if (inLoop && (x.t < l.start || x.t >= l.end)) continue;
       counts[x.cls]++;
       if (x.d != null) { sum += x.d; nMatched++; if (Math.abs(x.d) <= FREE_ALIGN_MS) nearAll++; }
     }
     for (const b of bars) {
-      if (b.free || (inLoop && (b.t1 <= l.start || b.t0 >= l.end))) continue;
+      if (b.free || b.silent || (inLoop && (b.t1 <= l.start || b.t0 >= l.end))) continue;
       regAll += b.ioiFit * Math.max(0, b.n - 1); ioiAll += Math.max(0, b.n - 1);
     }
     const graded = counts.on + counts.ahead + counts.behind;
@@ -1620,48 +1825,89 @@
     return result;
   }
 
-  function drawGroove(c, lh, pps) {
-    const cfg = grooveCfg();
-    if (!cfg.show) return;
-    const r = analyseGroove();
-    if (!r) return;
-    const lane = STEMS.indexOf(cfg.source);
-    const top = RULER + lane * lh;
+  /** The Groove lane (between the ruler and the tracks): one dot per drum hit, up = ahead of the
+   *  click, down = behind, with the on-the-beat window shaded, a line through each bar's average
+   *  (drift shows as a slope) and the per-bar colour strip along the bottom. */
+  const GROOVE_H = 64;
+  const GROOVE_RANGE_MS = 50;         // the lane shows ±50 ms; anything further sits on the edge
+  const grooveH = () => (current && grooveCfg().show ? GROOVE_H : 0);
+  function drawGroove(c, pps) {
+    const gh = grooveH();
+    if (!gh) return;
     const { w } = cv;
-    // free-time sections: hatched over every lane, labelled once
+    const top = RULER;
+    const col = colors();
+    const strip = 5;
+    const plotTop = top + 6;
+    const plotH = gh - strip - 12;
+    const mid = plotTop + plotH / 2;
+    const yOf = (d) => mid + (clamp(d, -GROOVE_RANGE_MS, GROOVE_RANGE_MS) / GROOVE_RANGE_MS) * (plotH / 2);
+    c.fillStyle = col.surface2;
+    c.fillRect(0, top, w, gh);
+    c.fillStyle = col.lineStrong;
+    c.fillRect(0, top + gh - 1, w, 1);
+    const r = analyseGroove();
+    c.font = `600 9.5px ${cssVar("--font")}`;
+    c.textBaseline = "middle";
+    if (!r) {
+      c.fillStyle = col.ink3;
+      c.fillText(beatGrid(true) ? "Measuring the drums…" : "Set the tempo to see how the drums sit against the click", 8, mid);
+      return;
+    }
+    const cfg = grooveCfg();
+    // on-the-beat window + centre line (the click)
+    c.globalAlpha = 0.13;
+    c.fillStyle = GROOVE.on.color;
+    c.fillRect(0, yOf(-cfg.tol), w, yOf(cfg.tol) - yOf(-cfg.tol));
+    c.globalAlpha = 0.55;
+    c.fillStyle = col.lineStrong;
+    c.fillRect(0, Math.round(mid), w, 1);
+    c.globalAlpha = 1;
+    // free time: hatched inside the lane
     for (const f of r.freeRuns) {
       const x0 = f.start * pps; const x1 = Math.min(w, f.end * pps);
       c.save();
-      c.beginPath(); c.rect(x0, RULER, x1 - x0, cv.h - RULER); c.clip();
-      c.globalAlpha = 0.07; c.fillStyle = GROOVE.off.color; c.fillRect(x0, RULER, x1 - x0, cv.h - RULER);
-      c.globalAlpha = 0.18; c.strokeStyle = GROOVE.off.color; c.lineWidth = 1;
+      c.beginPath(); c.rect(x0, top, x1 - x0, gh - 1); c.clip();
+      c.globalAlpha = 0.22; c.strokeStyle = GROOVE.off.color; c.lineWidth = 1;
       c.beginPath();
-      for (let x = x0 - cv.h; x < x1; x += 7) { c.moveTo(x, cv.h); c.lineTo(x + cv.h - RULER, RULER); }
+      for (let x = x0 - gh; x < x1; x += 6) { c.moveTo(x, top + gh); c.lineTo(x + gh, top); }
       c.stroke();
       c.restore();
-      if (x1 - x0 > 52) {
-        c.globalAlpha = 0.9; c.fillStyle = GROOVE.off.color;
-        c.font = `700 9.5px ${cssVar("--font")}`;
-        c.fillText("FREE TIME", x0 + 5, top + lh - 9);
-        c.globalAlpha = 1;
-      }
+      if (x1 - x0 > 56) { c.fillStyle = GROOVE.off.color; c.fillText("FREE TIME", x0 + 5, top + 10); }
     }
-    // per-bar groove strip just under the ruler
-    for (const b of r.bars) {
-      if (!b.cls || b.free) continue;
-      c.globalAlpha = 0.9;
-      c.fillStyle = GROOVE[b.cls].color;
-      c.fillRect(b.t0 * pps + 0.5, RULER, Math.max(1, (b.t1 - b.t0) * pps - 1), 4);
-    }
-    // each hit: a tick from the top of the source lane, height = how hard it was hit
+    // dots (bars without drums stay empty)
     for (const x of r.hits) {
+      if (x.quiet || x.d == null || x.s < GROOVE_MIN_STRENGTH) continue;
       const px = x.t * pps;
       if (px < 0 || px > w) continue;
-      c.globalAlpha = x.s < GROOVE_MIN_STRENGTH ? 0.25 : 0.95;
+      c.globalAlpha = 0.35 + 0.5 * Math.min(1, x.s);
       c.fillStyle = GROOVE[x.cls].color;
-      c.fillRect(Math.round(px), top + 6, 1.5, 4 + 16 * Math.min(1, x.s));
+      c.fillRect(px - 1, yOf(x.d) - 1, 2.2, 2.2);
     }
     c.globalAlpha = 1;
+    // each bar's average: a line, so drift and pushes are easy to see
+    c.strokeStyle = col.ink;
+    c.globalAlpha = 0.55;
+    c.lineWidth = 1.25;
+    c.beginPath();
+    let pen = false;
+    for (const b of r.bars) {
+      if (b.silent || b.free || b.median == null || !b.cls) { pen = false; continue; }
+      const x = ((b.t0 + b.t1) / 2) * pps;
+      if (pen) c.lineTo(x, yOf(b.median)); else { c.moveTo(x, yOf(b.median)); pen = true; }
+    }
+    c.stroke();
+    c.globalAlpha = 1;
+    // per-bar colour strip along the bottom
+    for (const b of r.bars) {
+      if (!b.cls || b.free || b.silent) continue;
+      c.fillStyle = GROOVE[b.cls].color;
+      c.fillRect(b.t0 * pps + 0.5, top + gh - strip - 1, Math.max(1, (b.t1 - b.t0) * pps - 1), strip);
+    }
+    // scale
+    c.fillStyle = col.ink3;
+    c.fillText("ahead", 6, plotTop + 4);
+    c.fillText("behind", 6, plotTop + plotH - 4);
   }
 
   // ------------------------------------------------------------------ groove badge + popover
@@ -1670,8 +1916,22 @@
     return h("span", { class: "groove-bar", "aria-hidden": "true" },
       ["ahead", "on", "behind"].map((k) => h("i", { style: `width:${stats[k]}%;background:${GROOVE[k].color}` })));
   }
+  const grooveHead = $("#groove-head");
+  function layoutGroove() {
+    const gh = grooveH();
+    if (els.tracks.style.getPropertyValue("--groove-h") !== `${gh}px`) {
+      els.tracks.style.setProperty("--groove-h", `${gh}px`);
+      grooveHead.hidden = !gh;
+      staticDirty = true;   // the canvas is resized by its ResizeObserver
+    }
+    const tol = $("#groove-head-tol");
+    if (tol) tol.textContent = `±${grooveCfg().tol} ms`;
+  }
+  $("#groove-head-tol").addEventListener("click", (e) => groovePopover(e.currentTarget));
+
   function renderGroove() {
     if (!current) return;
+    layoutGroove();
     const g = beatGrid(true);
     const loading = onsetCache[`${current.id}:${grooveCfg().source}`] instanceof Promise;
     const r = g ? analyseGroove() : null;
@@ -1717,6 +1977,7 @@
       h("p", { class: "ex-note", text: `How each ${src === "drums" ? "drum hit" : "bass note"} lines up with the click${r && r.inLoop ? " (in the loop)" : ""}. Change the click's sync or set it by ear and this updates live.` }),
       s && s.graded ? h("div", { class: "groove-big" }, grooveBar(s)) : null,
       legend,
+      h("p", { class: "ex-note", text: "Bars where the drums aren't playing are left empty." }),
       feel ? h("p", { class: "groove-feel", text: feel }) : null,
       r && r.freeRuns.length ? h("p", { class: "ex-note", text: `${r.freeRuns.length} free-time section${r.freeRuns.length > 1 ? "s" : ""} (no steady pulse) shaded grey and left out of the numbers.` }) : null,
       s && s.phaseSuspect ? h("p", { class: "groove-warn", text: "The playing is steady but mostly misses the grid: the click is probably out of phase. Try Sync to the music in the metronome menu, or Set by ear." }) : null,
@@ -1724,17 +1985,27 @@
       seg([{ id: "auto", label: `Auto (${grooveDiv(beatGrid(true)) === 3 ? "triplets" : "16ths"})` }, { id: "16", label: "16ths" }, { id: "3", label: "Triplets" }],
         (x) => x.id === cfg.grid, (x) => setGroove({ grid: x.id })),
       h("div", { class: "pop-sub", text: "On-the-beat window" }),
-      seg(GROOVE_TOLS.map((t) => ({ id: t, label: `±${t} ms` })), (x) => x.id === cfg.tol, (x) => setGroove({ tol: x.id })),
+      (() => {
+        const out = h("span", { class: "pop-unit groove-tol-out", text: `±${cfg.tol} ms` });
+        const range = h("input", { type: "range", min: String(GROOVE_TOL_MIN), max: String(GROOVE_TOL_MAX),
+          step: String(GROOVE_TOL_STEP), value: String(cfg.tol), "aria-label": "On-the-beat window in milliseconds" });
+        // Live while dragging (tracks + badge); the popover's numbers refresh when you let go.
+        range.addEventListener("input", () => { out.textContent = `±${range.value} ms`; setGroove({ tol: Number(range.value) }); });
+        range.addEventListener("change", () => groovePopover(anchor));
+        return h("div", { class: "pop-inline" }, range, out);
+      })(),
+      h("p", { class: "ex-note", text: "Tight studio tracks: ±5–10 ms. Live bands drift a little, so ±20–30 ms is fairer." }),
       h("label", { class: "ex-check groove-show" },
         h("input", { type: "checkbox", checked: cfg.show ? "" : null, onchange: (e) => { setGroove({ show: e.target.checked }); } }),
-        h("span", { text: "Show the colours on the tracks (G)" })));
+        h("span", { text: "Show the Groove lane (G)" })));
   }
   grooveBtn.addEventListener("click", () => groovePopover(grooveBtn));
 
   // ================================================================== canvas
   const cv = { ctx: els.canvas.getContext("2d"), w: 0, h: 0, dpr: 1, layer: document.createElement("canvas"), hoverX: null };
   let staticDirty = true;
-  const laneH = () => (cv.h - RULER) / STEMS.length;
+  const lanesTop = () => RULER + grooveH();
+  const laneH = () => (cv.h - lanesTop()) / STEMS.length;
   const xOf = (t) => (current.duration ? (t / current.duration) * cv.w : 0);
   const tOf = (x) => clamp((x / cv.w) * current.duration, 0, current.duration);
 
@@ -1789,8 +2060,10 @@
       const barPx = g.bar * pps;
       let every = 1;
       while (every * barPx < 30) every *= 2;
-      for (let k = Math.ceil(-g.offset / g.beat); ; k++) {
-        const t = g.offset + k * g.beat;
+      let shownBpm = null;   // with a tempo map: the tempo last written on the ruler, and where it ends
+      let tempoEnd = -1;
+      for (let k = Math.ceil(g.x(0)); ; k++) {
+        const t = g.t(k);
         if (t > current.duration) break;
         if (t < 0) continue;
         const x = Math.round(t * pps) + 0.5;
@@ -1804,7 +2077,21 @@
             c.fillStyle = col.ink3;
             c.fillRect(x - 0.5, RULER - 8, 1, 8);
             c.fillStyle = col.ink2;
-            c.fillText(String(bar), x + 4, RULER / 2);
+            c.fillText(String(bar), x + 4, g.mapped ? RULER / 2 + 5 : RULER / 2);
+          }
+          if (g.mapped && bar >= 1) {
+            // A tempo map writes the tempo along the top of the ruler wherever it changes (1.5 BPM or more).
+            const bpm = (60 * g.beats * 2) / (g.t(k + g.beats * 2) - t);
+            if ((shownBpm == null || Math.abs(bpm - shownBpm) >= 1.5) && x + 3 > tempoEnd) {
+              const label = `♩${Math.round(bpm)}`;
+              c.save();
+              c.font = `700 9px ${cssVar("--font")}`;
+              c.fillStyle = TEMPO_INK;
+              c.fillText(label, x + 3, 8);
+              tempoEnd = x + 3 + c.measureText(label).width + 4;
+              c.restore();
+              shownBpm = bpm;
+            }
           }
         }
       }
@@ -1825,7 +2112,7 @@
 
     // waveforms
     STEMS.forEach((stem, i) => {
-      const top = RULER + i * lh;
+      const top = lanesTop() + i * lh;
       if (i > 0) { c.fillStyle = col.line; c.fillRect(0, top, w, 1); }
       const peaks = current.peaks[stem];
       if (!peaks || !peaks.length) return;
@@ -1847,7 +2134,7 @@
       c.fill();
       c.globalAlpha = 1;
     });
-    drawGroove(c, lh, pps);
+    drawGroove(c, pps);
     staticDirty = false;
   }
 
@@ -1908,7 +2195,7 @@
     els.pos.textContent = fmtTime(pos, true);
     const bg = beatGrid(true);
     if (bg) {
-      const k = Math.floor((pos - bg.offset) / bg.beat + 1e-6);
+      const k = Math.floor(bg.x(pos) + 1e-6);
       const bar = Math.floor(k / bg.beats) + 1;
       els.bar.textContent = bar >= 1 ? `BAR ${bar}.${((k % bg.beats) + bg.beats) % bg.beats + 1}` : "BAR –";
     } else {
@@ -1993,8 +2280,9 @@
       if (!player) return;
       e.preventDefault();
       const g = beatGrid();
-      const step = e.shiftKey && g ? g.bar : 5;
-      seekTo(player.position() + (e.key === "ArrowLeft" ? -step : step));
+      const pos = player.position();
+      if (e.shiftKey && g) seekTo(g.t(g.x(pos) + (e.key === "ArrowLeft" ? -g.beats : g.beats)));
+      else seekTo(pos + (e.key === "ArrowLeft" ? -5 : 5));
     } else if (e.key === "Home") {
       e.preventDefault();
       seekTo(hasLoop() && current.mix.loop.on ? current.mix.loop.start : 0);
@@ -2002,6 +2290,9 @@
       e.preventDefault();
       const stem = STEMS[Number(digit[1]) - 1];
       if (e.shiftKey) toggleMute(stem); else toggleSolo(stem, e.altKey);
+    } else if ((e.key === "j" || e.key === "J") && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      startJump();
     } else if (e.key === "l" || e.key === "L") {
       toggleLoop();
     } else if ((e.key === "g" || e.key === "G") && !e.shiftKey) {
@@ -2030,7 +2321,7 @@
     const on = !!(metro && metro.enabled);
     clickOn.setAttribute("aria-pressed", String(on));
     const sound = MET_SOUNDS.find((s) => s.id === metSettings.sound) || MET_SOUNDS[0];
-    const sub = MET_SUBS.find((s) => s.n === metSettings.sub) || MET_SUBS[0];
+    const sub = MET_SUBS.find((s) => s.n === subNow()) || MET_SUBS[0];
     const a = current ? accentNow() : { id: metSettings.accent, label: metSettings.accent };
     const acc = a.id === "none" ? "" : ` · >${a.label.replace(" & ", "&")}`;
     const sig = current ? `${sigNow().id} · ` : "";
@@ -2085,7 +2376,7 @@
         const bufs = metro.buffers();
         const t0 = ctx.currentTime + 0.05;
         const beat = 60 / (bpmNow() || 100);
-        const sub = metSettings.sub;
+        const sub = subNow();
         for (let k = 0; k < beatsPerBar() * sub; k++) {
           const src = ctx.createBufferSource();
           src.buffer = bufs[k % sub ? "sub" : (accentBeats().includes(k / sub) ? "accent" : "beat")];
@@ -2146,7 +2437,7 @@
       h("div", { class: "pop-sub", text: "Sound" }),
       seg(MET_SOUNDS, (s) => s.id === metSettings.sound, (s) => { metSettings.sound = s.id; }),
       h("div", { class: "pop-sub", text: "Subdivision" }),
-      seg(MET_SUBS, (s) => s.n === metSettings.sub, (s) => { metSettings.sub = s.n; }),
+      seg(MET_SUBS, (s) => s.n === subNow(), (s) => { current.mix.sub = s.n; saveMix(); }),
       h("div", { class: "pop-sub", text: "Time signature (this song)" }),
       sigPicker(() => clickPopover(anchor)),
       h("div", { class: "pop-sub", text: "Accent" }),
@@ -2411,8 +2702,17 @@
   function exportClick() {
     const g = beatGrid(true);
     if (!g) return null;
-    return { bpm: 60 / g.beat, offset: g.offset, sub: metSettings.sub, sound: metSettings.sound,
+    const click = { bpm: 60 / g.beat, offset: g.offset, sub: subNow(), sound: metSettings.sound,
       accent: accentBeats(), volume: metSettings.volume, beats: g.beats };
+    if (g.mapped) {
+      // Every beat of the song, from the beat before 0 s, numbered from a beat 1.
+      const first = Math.floor(g.x(0));
+      const map = [];
+      for (let k = first; g.t(k - 1) <= current.duration; k++) map.push(Math.round(g.t(k) * 10000) / 10000);
+      click.map = map;
+      click.map_first = first;
+    }
+    return click;
   }
 
   function exportRequest(preview) {
@@ -2464,10 +2764,10 @@
     ex.click.checked = canClick && !!(metro && metro.enabled);
     ex.clickRow.classList.toggle("disabled", !canClick);
     const sound = MET_SOUNDS.find((x) => x.id === metSettings.sound) || MET_SOUNDS[0];
-    const sub = MET_SUBS.find((x) => x.n === metSettings.sub) || MET_SUBS[0];
+    const sub = MET_SUBS.find((x) => x.n === subNow()) || MET_SUBS[0];
     const acc = accentNow();
     ex.clickLabel.textContent = canClick
-      ? `Include the click (${sound.label}, ${sub.label.toLowerCase()}, accent ${acc.label.toLowerCase()}, ${sigNow().id}, ${Math.round(120 / beatGrid(true).beat) / 2} BPM)`
+      ? `Include the click (${sound.label}, ${sub.label.toLowerCase()}, accent ${acc.label.toLowerCase()}, ${sigNow().id}, ${beatGrid(true).mapped ? "following the band's tempo" : `${Math.round(120 / beatGrid(true).beat) / 2} BPM`})`
       : "Include the click (set the tempo first)";
     ex.key.checked = true;
     ex.speed.checked = true;

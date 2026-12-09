@@ -90,30 +90,53 @@ def _click_sample(sound: str, kind: str, sr: int) -> np.ndarray:
     return (v * (0.9 * level / peak)).astype(np.float32)
 
 
-def click_track(click: dict, start: float, end: float, speed: float, sr: int = SAMPLE_RATE) -> np.ndarray:
-    """The metronome for song time [start, end), placed in *output* time (after the speed change),
-    at the app's click volume. Mono float32."""
-    beat = 60.0 / click["bpm"]
+def _click_times(click: dict, start: float, end: float):
+    """(song time, click number counted from a beat 1) for every click in [start, end). A tempo map
+    (`map`: beat times, the first one `map_first` beats after a beat 1) is followed beat by beat, with
+    the subdivisions spread evenly inside each beat; otherwise the clicks are evenly spaced."""
     sub = click["sub"]
-    step = beat / sub
-    out = np.zeros(int(np.ceil((end - start) / speed * sr)) + sr, np.float32)
-    samples = {kind: _click_sample(click["sound"], kind, sr) for kind in ("accent", "beat", "sub")}
-    gain = (click["volume"] / 100.0) ** 2 * 1.4
+    beats = click.get("map")
+    if beats:
+        first = click.get("map_first", 0)
+        for i in range(len(beats) - 1):
+            a, b = beats[i], beats[i + 1]
+            if b < start:
+                continue
+            if a >= end:
+                break
+            for j in range(sub):
+                t = a + (b - a) * j / sub
+                if start - 1e-9 <= t < end:
+                    yield t, (first + i) * sub + j
+        return
+    step = 60.0 / click["bpm"] / sub
     k = int(np.ceil((start - click["offset"]) / step - 1e-9))
     while True:
         t = click["offset"] + k * step
         if t >= end:
-            break
-        if t >= 0:
-            sub_idx = k % sub
-            beat_idx = ((k - sub_idx) // sub) % click["beats"]
-            kind = "sub" if sub_idx else ("accent" if beat_idx in click["accent"] else "beat")
-            i = int(round((t - start) / speed * sr))
-            s = samples[kind]
-            n = min(s.size, out.size - i)
-            if n > 0:
-                out[i:i + n] += s[:n] * gain
+            return
+        yield t, k
         k += 1
+
+
+def click_track(click: dict, start: float, end: float, speed: float, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """The metronome for song time [start, end), placed in *output* time (after the speed change),
+    at the app's click volume. Mono float32."""
+    sub = click["sub"]
+    out = np.zeros(int(np.ceil((end - start) / speed * sr)) + sr, np.float32)
+    samples = {kind: _click_sample(click["sound"], kind, sr) for kind in ("accent", "beat", "sub")}
+    gain = (click["volume"] / 100.0) ** 2 * 1.4
+    for t, k in _click_times(click, start, end):
+        if t < 0:
+            continue
+        sub_idx = k % sub
+        beat_idx = ((k - sub_idx) // sub) % click["beats"]
+        kind = "sub" if sub_idx else ("accent" if beat_idx in click["accent"] else "beat")
+        i = int(round((t - start) / speed * sr))
+        s = samples[kind]
+        n = min(s.size, out.size - i)
+        if n > 0:
+            out[i:i + n] += s[:n] * gain
     return out[: int(np.ceil((end - start) / speed * sr))]
 
 
@@ -141,8 +164,16 @@ def _validate_click(raw: Any) -> dict | None:
         raise StudioError("Unknown time signature.")
     accent = sorted({int(a) for a in raw.get("accent", [0]) if 0 <= int(a) < beats})
     volume = max(0.0, min(100.0, float(raw.get("volume", 70))))
+    tmap = raw.get("map")
+    if tmap is not None:
+        if not isinstance(tmap, list) or not 8 <= len(tmap) <= 20000:
+            raise StudioError("Unknown click settings.")
+        tmap = [float(t) for t in tmap]
+        if any(b <= a for a, b in zip(tmap, tmap[1:])):
+            raise StudioError("Unknown click settings.")
     return {"bpm": bpm, "offset": float(raw.get("offset", 0.0)), "sub": sub, "sound": sound,
-            "accent": accent, "volume": volume, "beats": beats}
+            "accent": accent, "volume": volume, "beats": beats,
+            "map": tmap, "map_first": int(raw.get("map_first", 0))}
 
 
 def shifted_key(key: dict | None, semitones: int) -> str | None:

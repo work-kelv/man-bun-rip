@@ -1,3 +1,10 @@
+## What's new in v1.3.0 (Stem Studio, Advanced)
+
+- **Groove timing**: see how tight the drums sit against the click. A Groove lane plots every drum hit (green on the beat, amber behind, cyan ahead), with a badge like *57% on · 13% behind · 30% ahead*. Set how strict "on the beat" is, from ±5 to ±40 ms (default ±20 ms). Bars without drums stay empty. Press **G** to show or hide it.
+- **Tempo map**: for bands that speed up, slow down or go half time. Click **Tempo map** next to the time signature and the click, bars and groove follow the band instead of one fixed tempo. The ruler shows the tempo where it changes. Exported practice tracks follow it too.
+- **Jump to a time or bar**: click the time display (or press **J**) and type `1:23` or `b12`.
+- The click's subdivision is now saved per song.
+
 ## Download
 
 There are two versions of the app, each for Mac (Apple chip), Mac (Intel) and Windows:
